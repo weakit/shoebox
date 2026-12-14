@@ -30,6 +30,7 @@ impl ShoeboxApp {
         if let Some(t) = self.thumbs.get(d.id) {
             body = body.child(
                 div()
+                    .flex_none()
                     .w_full()
                     .h(px(200.))
                     .rounded(px(R_MD))
@@ -42,7 +43,7 @@ impl ShoeboxApp {
             body = body.child(div().text_color(c::accent()).font_weight(FontWeight::MEDIUM).child(format!("{sel} photos selected: actions apply to all")));
         }
         if !d.palette.is_empty() {
-            let mut row = div().flex().gap_1().h(px(18.));
+            let mut row = div().flex_none().flex().gap_1().h(px(18.));
             for (i, hexs) in d.palette.iter().enumerate() {
                 let h = d.hue;
                 let colour = hex(hexs);
@@ -102,6 +103,7 @@ impl ShoeboxApp {
         }
         body = body.child(
             card()
+                .flex_none()
                 .p_3()
                 .flex()
                 .flex_col()
@@ -140,7 +142,7 @@ impl ShoeboxApp {
             grid = grid.child(stat("Size", format!("{w}×{h}")));
         }
         grid = grid.child(stat("File", theme::fmt_bytes(d.file_size)));
-        let mut info = card().p_3().flex().flex_col().gap_2().child(label("Camera"));
+        let mut info = card().flex_none().p_3().flex().flex_col().gap_2().child(label("Camera"));
         if let Some(t) = d.taken_at {
             info = info.child(div().font_weight(FontWeight::MEDIUM).child(theme::fmt_time(t)));
         }
@@ -155,7 +157,7 @@ impl ShoeboxApp {
         body = body.child(info);
 
         // Organisation.
-        let mut org = card().p_3().flex().flex_col().gap_2();
+        let mut org = card().flex_none().p_3().flex().flex_col().gap_2();
         org = org.child(label("Shoots"));
         let mut shoot_chips = div().flex().flex_wrap().gap_1p5();
         for (sid, name) in &d.shoots {
@@ -202,7 +204,7 @@ impl ShoeboxApp {
         body = body.child(org.child(col_chips));
 
         // Files.
-        let mut files = card().p_3().flex().flex_col().gap_1p5().child(label("Files"));
+        let mut files = card().flex_none().p_3().flex().flex_col().gap_1p5().child(label("Files"));
         for f in &d.files {
             let online = self.online.contains(&f.source_id);
             let path = std::path::PathBuf::from(&f.abs_path);

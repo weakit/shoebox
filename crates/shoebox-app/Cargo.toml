@@ -19,9 +19,14 @@ env_logger.workspace = true
 uuid.workspace = true
 gpui = "0.3"
 # runtime_shaders: compile Metal shaders at startup so macOS builds need no Metal toolchain.
-gpui_platform = { version = "0.3", features = ["runtime_shaders"] }
+gpui_platform = { version = "0.3", features = ["runtime_shaders", "font-kit"] }
 # Same major as gpui's own image dependency; used to build RenderImage frames.
 image = { version = "0.25", default-features = false }
 parking_lot.workspace = true
 directories = "6"
 
+
+[features]
+# Dev only: `SHOEBOX_DEMO=<dir>` walks through the main screens and saves PNG
+# snapshots via gpui's offscreen render (needs gpui test-support).
+snapshots = ["gpui/test-support", "gpui_platform/test-support", "image/png"]

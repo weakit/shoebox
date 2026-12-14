@@ -117,6 +117,8 @@ pub struct ShoeboxApp {
     pub cursor: Option<usize>,
     anchor: Option<usize>,
     pub cell: f32,
+    /// Actual cell size after stretching to the available width.
+    pub cell_px: f32,
     pub cols: usize,
     pub scroll: UniformListScrollHandle,
     pub visible_rows: Range<usize>,
@@ -195,6 +197,7 @@ impl ShoeboxApp {
             cursor: None,
             anchor: None,
             cell: 168.,
+            cell_px: 168.,
             cols: 5,
             scroll: UniformListScrollHandle::new(),
             visible_rows: 0..0,
@@ -217,6 +220,10 @@ impl ShoeboxApp {
         };
         app.reload_sidebar();
         app.requery(cx);
+        #[cfg(feature = "snapshots")]
+        if let Ok(dir) = std::env::var("SHOEBOX_DEMO") {
+            crate::demo::start(dir.into(), window, cx);
+        }
         Ok(app)
     }
 
@@ -1119,6 +1126,3 @@ pub fn preset_buckets() -> Vec<(&'static str, Vec<NewBucket>)> {
     ]
 }
 
-pub fn _arc<T>(t: T) -> Arc<T> {
-    Arc::new(t)
-}

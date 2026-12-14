@@ -15,12 +15,14 @@ impl Render for ShoeboxApp {
         let scale = window.scale_factor();
         self.thumbs.set_target((self.cell * scale) as usize);
 
+        // Fit as many columns of ~`cell` as possible, then stretch cells to fill the row.
         let viewport = window.viewport_size();
-        let mut grid_w = f32::from(viewport.width) - SIDEBAR_W - 32.;
-        if self.show_inspector {
+        let mut grid_w = f32::from(viewport.width) - SIDEBAR_W - 16. - 12. - 10.;
+        if self.show_inspector && self.view != View::Suggestions {
             grid_w -= INSPECTOR_W + 12.;
         }
-        self.cols = ((grid_w / (self.cell + 8.)).floor() as usize).max(1);
+        self.cols = (((grid_w + 8.) / (self.cell + 8.)).floor() as usize).max(1);
+        self.cell_px = ((grid_w - 8. * (self.cols as f32 - 1.)) / self.cols as f32).floor().max(64.);
 
         let main = div()
             .flex()
@@ -559,7 +561,7 @@ impl ShoeboxApp {
             return self.render_empty(cx).into_any_element();
         }
         let rows = self.items.len().div_ceil(self.cols.max(1));
-        let cell = self.cell;
+        let cell = self.cell_px;
         div()
             .flex_1()
             .min_w_0()
@@ -599,7 +601,7 @@ impl ShoeboxApp {
         let is_cursor = self.cursor == Some(ix);
         let thumb = self.thumbs.get(g.id);
         let placeholder = if thumb.is_none() { self.thumbs.placeholder(g.id, g.thumbhash.as_deref()) } else { None };
-        let cell = self.cell;
+        let cell = self.cell_px;
 
         let mut frame = div()
             .id(("cell", g.id as u64))
@@ -741,7 +743,7 @@ impl ShoeboxApp {
             }
             let dur_min = (s.end - s.start) / 60_000;
             list = list.child(
-                card()
+                card().flex_none()
                     .p_4()
                     .flex()
                     .flex_col()
