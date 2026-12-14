@@ -1,0 +1,16 @@
+[package]
+name = "shoebox-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shoebox catalog: schema, models, queries, sprees, collections"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
