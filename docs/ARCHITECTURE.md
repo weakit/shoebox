@@ -127,10 +127,13 @@ Queries serialize to JSON, which is how sprees and smart collections store them.
 A spree **freezes** the ids its query returns into `spree_items` (ordered), so
 the list does not shift while she sorts.
 
-- **Deciding** writes `spree_decisions` with a monotonic `seq`. It moves the photo
-  into that bucket's ephemeral collection (and out of any other) and advances the
-  cursor to the next undecided photo, wrapping around.
+- **Deciding** writes `spree_decisions` with a monotonic `seq`, updates the
+  group's draft membership, and advances to the next undecided photo, wrapping
+  around. Draft groups are excluded from the library's `collection_members`
+  projection, so they don't hide unfiled photos or appear on Desktop.
 - **Undo** pops the highest `seq`.
-- **Completing** only sets the status. A bucket collection can be kept, which turns
-  it into a manual collection. Deleting the spree removes the ephemeral collections
-  that were not kept.
+- **Saving a group** by naming or opening it promotes it into a manual
+  collection. A saved group still receives sorting updates while the spree
+  is active.
+- **Completing** archives the spree without publishing its drafts. Reopening
+  must be explicit. Deleting a spree discards drafts and keeps saved collections.

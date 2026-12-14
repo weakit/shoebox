@@ -36,7 +36,6 @@ pub enum PromptKind {
     RenameCollection(i64),
     KeepCollection(i64),
     NewThing { assets: Vec<AssetId>, kind: ThingKind },
-    NewSpree { query: Query, buckets: Vec<NewBucket> },
     RenameSpree(i64),
 }
 
@@ -44,6 +43,7 @@ pub struct TextPrompt {
     pub kind: PromptKind,
     pub title: String,
     pub text: String,
+    pub replace_on_type: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +55,7 @@ pub enum MenuKind {
     LinkCollection(i64),
     AddToCollection(Vec<AssetId>),
     Tag(Vec<AssetId>),
-    NewSpree(Query),
+    SpreeArchive,
     Source(String),
     Collection(i64),
     Spree(i64),
@@ -187,6 +187,7 @@ pub struct ShoeboxApp {
     pub viewer_pan: Point<Pixels>,
     pub viewer_drag: Option<Point<Pixels>>,
     pub spree: Option<SpreeState>,
+    pub starting_spree: bool,
 
     pub menu: Option<Menu>,
     pub prompt: Option<TextPrompt>,
@@ -277,6 +278,7 @@ impl ShoeboxApp {
             viewer_pan: point(px(0.), px(0.)),
             viewer_drag: None,
             spree: None,
+            starting_spree: false,
             menu: None,
             prompt: None,
             toast: None,
@@ -792,6 +794,7 @@ impl ShoeboxApp {
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
         if let Mode::Spree(_) = self.mode {
             self.spree = None;
+            self.prompt = None;
             self.change_collection(cx, |_| Ok(()));
         }
         self.mode = Mode::Browse;
@@ -893,6 +896,56 @@ impl ShoeboxApp {
 
     // ------------------------------------------------------------ sprees
 
+    pub fn start_spree(&mut self, query: Query, label: String, cx: &mut Context<Self>) {
+        if self.starting_spree {
+            return;
+        }
+        self.starting_spree = true;
+        self.menu = None;
+        let name = format!("{label} · {}", crate::theme::fmt_time(shoebox_core::hlc::now_millis()));
+        let path = self.paths.catalog.clone();
+        let device = self.paths.device_id.clone();
+        let task = cx.background_executor().spawn(async move {
+            Catalog::open(&path, &device)?.create_spree(&name, &query, &NewBucket::swipe_pair())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.starting_spree = false;
+                match result {
+                    Ok(id) => {
+                        this.reload_sidebar();
+                        this.open_spree(id, cx);
+                    }
+                    Err(error) => this.toast(error.to_string()),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn start_visible_spree(&mut self, cx: &mut Context<Self>) {
+        let (mut query, label) = if !self.selection.is_empty() {
+            (Query::new().with(Filter::Ids(self.selected_ids())), format!("{} selection", self.view_title()))
+        } else if self.view == View::Desktop {
+            (Query::new().with(Filter::Unsorted), "Unfiled photos".to_owned())
+        } else {
+            (self.current_query(), self.view_title())
+        };
+        query.sort = self.sort;
+        query.descending = self.descending;
+        if !self.selection.is_empty() {
+            query.collapse_pairs = false;
+        }
+        self.start_spree(query, label, cx);
+    }
+
+    pub fn inline_spree_rename(&self) -> bool {
+        matches!((&self.mode, self.prompt.as_ref().map(|p| &p.kind)),
+            (Mode::Spree(open), Some(PromptKind::RenameSpree(edit))) if open == edit)
+    }
+
     pub fn open_spree(&mut self, id: i64, cx: &mut Context<Self>) {
         let Some(spree) = self.cat.spree(id).ok().flatten() else { return };
         let items = self.cat.spree_items(id).unwrap_or_default();
@@ -958,24 +1011,54 @@ impl ShoeboxApp {
     pub fn complete_spree(&mut self, cx: &mut Context<Self>) {
         let Some(s) = &self.spree else { return };
         let id = s.spree.id;
-        let _ = self.cat.complete_spree(id);
-        self.toast("Spree complete: its buckets are under Collections");
-        self.close_overlay(cx);
-        self.reload_sidebar();
+        match self.cat.complete_spree(id) {
+            Ok(()) => {
+                self.toast("Spree archived. Draft groups stay in the spree.");
+                self.close_overlay(cx);
+                self.reload_sidebar();
+            }
+            Err(error) => self.toast(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub fn reopen_spree(&mut self, id: i64, cx: &mut Context<Self>) {
+        match self.cat.reopen_spree(id) {
+            Ok(()) => {
+                self.reload_sidebar();
+                self.open_spree(id, cx);
+            }
+            Err(error) => self.toast(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub fn open_saved_bucket(&mut self, id: i64, name: String, cx: &mut Context<Self>) {
+        match self.cat.promote_collection(id, &name) {
+            Ok(()) => {
+                self.close_overlay(cx);
+                self.reload_sidebar();
+                self.set_view(View::Collection(id), cx);
+            }
+            Err(error) => self.toast(error.to_string()),
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------ prompts
 
     pub fn open_prompt(&mut self, kind: PromptKind, title: &str, text: &str, cx: &mut Context<Self>) {
         self.menu = None;
-        self.prompt = Some(TextPrompt { kind, title: title.into(), text: text.into() });
+        let replace_on_type = matches!((&self.mode, &kind), (Mode::Spree(_), PromptKind::RenameSpree(_)));
+        self.prompt = Some(TextPrompt { kind, title: title.into(), text: text.into(), replace_on_type });
         cx.notify();
     }
 
-    fn submit_prompt(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn submit_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.prompt.take() else { return };
         let name = p.text.trim().to_string();
         if name.is_empty() {
+            cx.notify();
             return;
         }
         let res = self.apply_prompt(p.kind, &name, cx);
@@ -1005,17 +1088,18 @@ impl ShoeboxApp {
                     });
                 }
                 PromptKind::RenameCollection(id) => self.cat.rename_collection(id, &name)?,
-                PromptKind::KeepCollection(id) => self.cat.promote_collection(id, &name)?,
+                PromptKind::KeepCollection(id) => {
+                    self.cat.promote_collection(id, &name)?;
+                    self.reload_spree(cx);
+                }
                 PromptKind::NewThing { assets, kind } => {
                     let id = self.cat.create_thing(&name, kind)?;
                     self.cat.tag(&assets, id)?;
                 }
-                PromptKind::NewSpree { query, buckets } => {
-                    let id = self.cat.create_spree(&name, &query, &buckets)?;
-                    self.reload_sidebar();
-                    self.open_spree(id, cx);
+                PromptKind::RenameSpree(id) => {
+                    self.cat.rename_spree(id, &name)?;
+                    self.reload_spree(cx);
                 }
-                PromptKind::RenameSpree(id) => self.cat.rename_spree(id, &name)?,
             }
             Ok(())
         }
@@ -1034,12 +1118,20 @@ impl ShoeboxApp {
             match key {
                 "escape" => self.prompt = None,
                 "enter" => self.submit_prompt(cx),
-                "backspace" if cmd => p.text.clear(),
+                "a" if cmd => p.replace_on_type = true,
+                "backspace" if cmd || p.replace_on_type => {
+                    p.text.clear();
+                    p.replace_on_type = false;
+                }
                 "backspace" => {
                     p.text.pop();
                 }
                 _ => {
                     if let Some(ch) = ks.key_char.as_ref().filter(|_| !cmd) {
+                        if p.replace_on_type {
+                            p.text.clear();
+                            p.replace_on_type = false;
+                        }
                         p.text.push_str(ch);
                     }
                 }
@@ -1253,6 +1345,20 @@ impl ShoeboxApp {
 
     fn on_spree_key(&mut self, key: &str, cmd: bool, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.spree else { return };
+        if key == "f2" {
+            let (id, name) = (s.spree.id, s.spree.name.clone());
+            self.open_prompt(PromptKind::RenameSpree(id), "Rename spree", &name, cx);
+            return;
+        }
+        if s.spree.status == SpreeStatus::Completed {
+            match key {
+                "left" | "up" => self.spree_step(-1, cx),
+                "right" | "down" => self.spree_step(1, cx),
+                "escape" => self.close_overlay(cx),
+                _ => {}
+            }
+            return;
+        }
         if (key == "z" && cmd) || key == "backspace" {
             self.spree_undo(cx);
             return;
@@ -1284,27 +1390,5 @@ fn is_removable(p: &std::path::Path) -> bool {
     } else {
         s.starts_with("/Volumes/") || s.starts_with("/media/") || s.starts_with("/run/media/")
     }
-}
-
-pub fn preset_buckets() -> Vec<(&'static str, Vec<NewBucket>)> {
-    vec![
-        ("Swipe · Nope / Keep", NewBucket::swipe_pair()),
-        (
-            "Three-way · Reject / Maybe / Keep",
-            vec![
-                NewBucket::new("Reject", "left", "#ff5c6c"),
-                NewBucket::new("Maybe", "up", "#ffc94d"),
-                NewBucket::new("Keep", "right", "#4ade80"),
-            ],
-        ),
-        (
-            "Client delivery · Hero / Gallery / Cut",
-            vec![
-                NewBucket::new("Hero", "1", "#b38cff"),
-                NewBucket::new("Gallery", "2", "#60a5fa"),
-                NewBucket::new("Cut", "3", "#ff5c6c"),
-            ],
-        ),
-    ]
 }
 

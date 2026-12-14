@@ -500,6 +500,11 @@ impl ShoeboxApp {
         let current = id.and_then(|i| s.decisions.get(&i).copied());
         let buckets = s.spree.buckets.clone();
         let name = s.spree.name.clone();
+        let spree_id = s.spree.id;
+        let archived = s.spree.status == SpreeStatus::Completed;
+        let editing = self.inline_spree_rename();
+        let inline_name = self.prompt.as_ref().filter(|_| editing).map(|p| (p.text.clone(), p.replace_on_type));
+        let title = name.clone();
         let flash = s.flash.clone().filter(|f| f.2.elapsed().as_millis() < 450);
         let all_done = decided >= total;
         let stage = self.render_stage(id, cx);
@@ -507,6 +512,9 @@ impl ShoeboxApp {
         let mut bucket_row = div().flex().gap_3().justify_center().flex_wrap();
         for b in &buckets {
             let bid = b.id;
+            let collection = b.collection_id;
+            let group_name = b.name.clone();
+            let open_name = if b.saved { b.name.clone() } else { format!("{name} · {}", b.name) };
             let colour = hex(&b.color);
             let chosen = current == Some(Some(bid));
             let key = match b.key.as_str() {
@@ -516,34 +524,32 @@ impl ShoeboxApp {
                 k => k.to_uppercase(),
             };
             bucket_row = bucket_row.child(
-                div()
-                    .id(("bucket", bid as u64))
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .h(px(48.))
-                    .px_5()
-                    .rounded(px(PILL))
+                div().flex().flex_col().min_w(px(205.))
+                    .rounded(px(R_LG))
                     .bg(mix(colour, c::surface(), if chosen { 0.25 } else { 0.10 }))
                     .border_1()
                     .border_color(with_alpha(colour, if chosen { 0.85 } else { 0.35 }))
-                    .cursor_pointer()
-                    .hover(|st| st.bg(mix(colour, c::surface(), 0.32)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.spree_decide(Some(bid), cx)))
                     .child(
-                        div()
-                            .px_2()
-                            .rounded(px(R_SM))
-                            .bg(c::scrim())
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(key),
+                        div().id(("bucket", bid as u64)).flex().items_center().gap_2().overflow_hidden()
+                            .rounded(px(R_LG)).px_3().h(px(44.))
+                            .when(!archived, |d| d.cursor_pointer()
+                                .hover(|st| st.bg(mix(colour, c::surface(), 0.32)))
+                                .on_click(cx.listener(move |this, _, _, cx| this.spree_decide(Some(bid), cx))))
+                            .when(!archived, |d| d.child(badge(key, c::text(), c::scrim())))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(b.name.clone()))
+                            .child(div().flex_1())
+                            .child(div().text_color(c::text2()).child(b.count.to_string())),
                     )
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(b.name.clone()))
-                    .child(div().text_color(if chosen { c::text() } else { c::muted() }).child(b.count.to_string())),
+                    .child(div().flex().items_center().gap_1().px_2().pb_2()
+                        .child(chip(("name-bucket", bid as u64), if b.saved { "Rename" } else { "Name & save" }, false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_prompt(PromptKind::KeepCollection(collection), "Name collection", &group_name, cx);
+                            })))
+                        .child(chip(("open-bucket", bid as u64), if b.saved { "Open" } else { "Save & open" }, b.saved)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_saved_bucket(collection, open_name.clone(), cx))))),
             );
         }
-        bucket_row = bucket_row.child(
+        bucket_row = bucket_row.when(!archived, |d| d.child(
             div()
                 .id("skip")
                 .flex()
@@ -559,7 +565,7 @@ impl ShoeboxApp {
                 .text_color(c::text2())
                 .on_click(cx.listener(|this, _, _, cx| this.spree_decide(None, cx)))
                 .child("↓ Skip"),
-        );
+        ));
 
         div()
             .id("spree")
@@ -574,25 +580,47 @@ impl ShoeboxApp {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .h(px(56.))
+                    .flex_none()
+                    .min_h(px(62.))
                     .px_4()
                     .bg(c::subtle())
                     .border_b_1()
                     .border_color(c::border())
-                    .child(pill("close-spree", "← Save & exit", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
+                    .child(pill("close-spree", "← Back", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                            .child(div().text_size(px(11.)).text_color(c::muted()).child(format!("photo {} of {total} · {decided} sorted", cursor + 1))),
+                            .min_w_0()
+                            .when_some(inline_name, |d, (text, selected)| d.child(
+                                div().flex().items_center().gap_2()
+                                    .child(div().min_w(px(140.)).max_w(px(400.)).truncate().px_2().py_1()
+                                        .rounded(px(R_SM)).border_1().border_color(c::accent_text())
+                                        .bg(if selected { c::accent_muted() } else { c::inset() }).cursor_text().child(text))
+                                    .child(chip("save-spree-name", "Save", true)
+                                        .on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))),
+                            ))
+                            .when(!editing, |d| d.child(
+                                div().id("spree-name").truncate().font_weight(FontWeight::SEMIBOLD)
+                                    .cursor_text().hover(|d| d.text_color(c::accent_text())).child(title.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_prompt(PromptKind::RenameSpree(spree_id), "Rename spree", &title, cx);
+                                    })),
+                            ))
+                            .child(div().text_size(px(11.)).text_color(c::muted()).child(if archived {
+                                format!("Archived · {decided} of {total} sorted")
+                            } else {
+                                format!("Photo {} of {total} · {decided} sorted", cursor + 1)
+                            })),
                     )
                     .child(div().flex_1().px_6().child(progress_bar(decided as f32 / total.max(1) as f32, c::accent())))
-                    .child(pill("undo", "↶ Undo", false).on_click(cx.listener(|this, _, _, cx| this.spree_undo(cx))))
-                    .child(
-                        pill("complete", if all_done { "Complete ✓" } else { "Finish early" }, all_done)
+                    .when(!archived, |d| d
+                        .child(pill("undo", "↶ Undo", false).on_click(cx.listener(|this, _, _, cx| this.spree_undo(cx))))
+                        .child(pill("complete", if all_done { "Archive ✓" } else { "Finish & archive" }, all_done)
                             .on_click(cx.listener(|this, _, _, cx| this.complete_spree(cx))),
-                    ),
+                        ))
+                    .when(archived, |d| d.child(pill("reopen-spree", "Reopen", true)
+                        .on_click(cx.listener(move |this, _, _, cx| this.reopen_spree(spree_id, cx))))),
             )
             .child(
                 stage.px_6().when_some(flash, |s, (colour, text, started)| {
@@ -628,7 +656,11 @@ impl ShoeboxApp {
                     .pb_3()
                     .text_size(px(11.))
                     .text_color(c::muted())
-                    .child("Arrow / number keys sort   ·   ↓ skip   ·   ↑ previous   ·   Backspace undo   ·   Esc saves and exits: continue any time"),
+                    .child(if archived {
+                        "← → browse  ·  Draft groups stay here until you save them"
+                    } else {
+                        "Arrow keys sort  ·  ↓ skip  ·  Backspace undo  ·  Groups stay private until saved"
+                    }),
             )
             .into_any_element()
     }
@@ -730,10 +762,12 @@ impl ShoeboxApp {
                     });
                 }
                 let i = ids.clone();
-                item!("Start a spree with these…", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
-                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Ids(i.clone()))), pos });
-                    cx.notify();
+                item!("Start spree with these photos", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let mut query = Query::new().with(Filter::Ids(i.clone()));
+                    query.sort = this.sort;
+                    query.descending = this.descending;
+                    query.collapse_pairs = false;
+                    this.start_spree(query, this.view_title(), cx);
                 });
                 item!("Show in folder", move |this: &mut Self, cx: &mut Context<Self>| {
                     if let Some(f) = this.cursor_id().and_then(|id| this.cat.files_of(id).ok()).and_then(|f| f.into_iter().next()) {
@@ -758,15 +792,12 @@ impl ShoeboxApp {
                     });
                 }
             }
-            MenuKind::NewSpree(q) => {
-                let n = self.cat.query_ids(&q).map(|v| v.len()).unwrap_or(0);
-                title = format!("New spree · {n} photos");
-                for (name, buckets) in preset_buckets() {
-                    let q = q.clone();
-                    item!(name, move |this: &mut Self, cx: &mut Context<Self>| {
-                        let default = format!("Spree · {}", this.view_title());
-                        this.open_prompt(PromptKind::NewSpree { query: q.clone(), buckets: buckets.clone() }, "Name this spree", &default, cx)
-                    });
+            MenuKind::SpreeArchive => {
+                title = "Spree archive".into();
+                for spree in self.sprees.iter().filter(|s| s.status == SpreeStatus::Completed) {
+                    let id = spree.id;
+                    item!(spree.name.clone(), format!("{}/{}", spree.decided, spree.total),
+                        move |this: &mut Self, cx: &mut Context<Self>| this.open_spree(id, cx));
                 }
             }
             MenuKind::Source(id) => {
@@ -839,10 +870,6 @@ impl ShoeboxApp {
                 title = "Collection".into();
                 let col = self.collections.iter().find(|c| c.id == id).cloned();
                 let name = col.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-                if col.as_ref().is_some_and(|c| c.kind == CollectionKind::Ephemeral) {
-                    let n = name.clone();
-                    item!("Keep this collection…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::KeepCollection(id), "Keep collection as", &n, cx));
-                }
                 if let Some(link) = col.as_ref().and_then(|c| c.drive_link.clone()) {
                     item!("Copy Drive link", move |_this: &mut Self, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())));
                 }
@@ -865,10 +892,13 @@ impl ShoeboxApp {
                         this.change_collection(cx, move |cat| cat.unlink(link.id));
                     });
                 }
-                item!("Start spree on this collection…", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
-                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Collection(id))), pos });
-                    cx.notify();
+                let source_name = col.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| "Collection".into());
+                item!("Start spree on this collection", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let mut q = this.cat.collection_query(id).ok().flatten()
+                        .unwrap_or_else(|| Query::new().with(Filter::Collection(id)));
+                    q.sort = this.sort;
+                    q.descending = this.descending;
+                    this.start_spree(q, source_name.clone(), cx);
                 });
                 item!("Delete collection (photos are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
                     if this.view == View::Collection(id) {

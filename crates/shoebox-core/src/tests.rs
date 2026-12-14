@@ -384,7 +384,10 @@ fn spree_lifecycle() {
     assert_eq!(s.decided, 3);
     assert_eq!(s.buckets[1].count, 1);
     let keep_coll = s.buckets[1].collection_id;
-    assert_eq!(c.query_ids(&Query::new().with(Filter::Collection(keep_coll))).unwrap(), vec![items[0]]);
+    assert!(c.collections().unwrap().is_empty());
+    c.rebuild_members().unwrap();
+    assert!(c.query_ids(&Query::new().with(Filter::Collection(keep_coll))).unwrap().is_empty());
+    assert_eq!(c.query_ids(&Query::new().with(Filter::Unsorted)).unwrap(), items);
 
     // Undo puts the cursor back and empties the bucket.
     assert_eq!(c.spree_undo(sp).unwrap(), Some(items[2]));
@@ -403,9 +406,18 @@ fn spree_lifecycle() {
     let s = c.spree(sp).unwrap().unwrap();
     assert_eq!(s.status, SpreeStatus::Completed);
     assert_eq!(s.decided, 5);
+    assert!(c.spree_decide(sp, items[0], Some(keep)).is_err());
+    assert!(c.spree_undo(sp).is_err());
 
     // Promote "Keep", delete spree: Keep survives, Nope goes.
     c.promote_collection(s.buckets[1].collection_id, "Selects").unwrap();
+    let saved = c.spree(sp).unwrap().unwrap();
+    assert!(saved.buckets[1].saved);
+    assert_eq!(saved.buckets[1].name, "Selects");
+    c.delete_collection(keep_coll).unwrap();
+    assert!(c.collections().unwrap().is_empty());
+    assert_eq!(c.spree(sp).unwrap().unwrap().buckets[1].count, 3);
+    c.promote_collection(keep_coll, "Selects").unwrap();
     c.delete_spree(sp).unwrap();
     let cols = c.collections().unwrap();
     assert_eq!(cols.len(), 1);
@@ -423,6 +435,31 @@ fn spree_decide_wraps_to_earlier_undecided() {
     let b = c.spree(sp).unwrap().unwrap().buckets[0].id;
     c.spree_decide(sp, items[1], Some(b)).unwrap();
     assert_eq!(c.spree_decide(sp, items[2], Some(b)).unwrap(), 0);
+}
+
+#[test]
+fn upgrading_from_v2_hides_drafts_without_losing_decisions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shoebox.db");
+    let (spree, bucket, asset) = {
+        let c = Catalog::open(&path, "dev-a").unwrap();
+        let (_, ids) = seed(&c, 2);
+        let sp = c.create_spree("Earlier spree", &Query::new(), &NewBucket::swipe_pair()).unwrap();
+        let b = c.spree(sp).unwrap().unwrap().buckets[0].clone();
+        c.spree_decide(sp, ids[0], Some(b.id)).unwrap();
+        c.conn().execute(
+            "INSERT INTO collection_members (collection_id, asset_id) VALUES (?1, ?2)",
+            rusqlite::params![b.collection_id, ids[0]],
+        ).unwrap();
+        c.conn().execute_batch("PRAGMA user_version = 2").unwrap();
+        (sp, b, ids[0])
+    };
+    let c = Catalog::open(&path, "dev-a").unwrap();
+    let query = Query::new().with(Filter::Collection(bucket.collection_id));
+    assert!(c.query_ids(&query).unwrap().is_empty());
+    assert_eq!(c.spree(spree).unwrap().unwrap().buckets[0].count, 1);
+    c.promote_collection(bucket.collection_id, "Saved group").unwrap();
+    assert_eq!(c.query_ids(&query).unwrap(), [asset]);
 }
 
 #[test]

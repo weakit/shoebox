@@ -1,4 +1,4 @@
--- Shoebox catalog schema, version 2.
+-- Shoebox catalog schema, version 3.
 --
 -- Every row that is synced across devices (M5) carries:
 --   hlc            hybrid logical clock of the last write (see hlc.rs)

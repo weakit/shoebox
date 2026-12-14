@@ -65,7 +65,7 @@ impl Render for ShoeboxApp {
             .font_family(FONT)
             .text_color(c::text())
             .text_size(px(13.))
-            .when(cfg!(any(target_os = "macos", windows)), |d| {
+            .when(cfg!(windows) || (cfg!(target_os = "macos") && !window.is_fullscreen()), |d| {
                 d.child(render_titlebar(window))
             })
             .child(
@@ -80,7 +80,7 @@ impl Render for ShoeboxApp {
                     .when_some(self.menu.as_ref().map(|m| (m.kind.clone(), m.pos)), |d, (kind, pos)| {
                         d.child(self.render_menu(kind, pos, cx))
                     })
-                    .when(self.prompt.is_some(), |d| d.child(self.render_prompt(cx)))
+                    .when(self.prompt.is_some() && !self.inline_spree_rename(), |d| d.child(self.render_prompt(cx)))
                     .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, msg| d.child(render_toast(msg))),
             )
     }
@@ -215,16 +215,13 @@ impl ShoeboxApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(c::tint()).text_color(c::text2()))
                         .child(a)
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| match id {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| match id {
                             "add-source" => this.add_folder(cx),
                             "add-collection" => {
                                 let ids = this.selected_ids();
                                 this.open_prompt(PromptKind::NewCollection { assets: ids }, "New collection", "", cx)
                             }
-                            "add-spree" => {
-                                this.menu = Some(Menu { kind: MenuKind::NewSpree(this.current_query()), pos: ev.position() });
-                                cx.notify();
-                            }
+                            "add-spree" => this.start_visible_spree(cx),
                             "add-thing" => {
                                 let ids = this.selected_ids();
                                 this.open_prompt(PromptKind::NewThing { assets: ids, kind: ThingKind::Person }, "New person / thing", "", cx)
@@ -253,12 +250,11 @@ impl ShoeboxApp {
             .child(nav(self, "nav-dupes", "⧉", "Possible duplicates", None, View::Duplicates, cx));
         // Sprees.
         list = list.child(self.section_header("add-spree", "Sprees", Some("+"), cx));
-        if self.sprees.is_empty() {
-            list = list.child(empty_hint("Start a spree to swipe through photos and sort them."));
+        if !self.sprees.iter().any(|s| s.status == SpreeStatus::Active) {
+            list = list.child(empty_hint("No active sprees"));
         }
-        for sp in &self.sprees {
+        for sp in self.sprees.iter().filter(|s| s.status == SpreeStatus::Active) {
             let id = sp.id;
-            let done = sp.status == SpreeStatus::Completed;
             let pct = if sp.total == 0 { 0. } else { sp.decided as f32 / sp.total as f32 };
             list = list.child(
                 div()
@@ -287,14 +283,22 @@ impl ShoeboxApp {
                                 div()
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if done { c::green_text() } else { c::subtle_text() })
-                                    .child(if done { "done".to_string() } else { format!("{}/{}", sp.decided, sp.total) }),
+                                    .text_color(c::subtle_text())
+                                    .child(format!("{}/{}", sp.decided, sp.total)),
                             ),
                     )
-                    .child(progress_bar(pct, if done { c::green() } else { c::accent_vivid() })),
+                    .child(progress_bar(pct, c::accent_vivid())),
             );
         }
 
+        let archived = self.sprees.iter().filter(|sp| sp.status == SpreeStatus::Completed).count();
+        if archived > 0 {
+            list = list.child(self.nav_item("spree-archive", "▣", "Spree archive", Some(archived as u64), false)
+                .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    this.menu = Some(Menu { kind: MenuKind::SpreeArchive, pos: ev.position() });
+                    cx.notify();
+                })));
+        }
         // Collections.
         list = list.child(self.section_header("add-collection", "Collections", Some("+"), cx));
         for col in &self.collections {
@@ -557,12 +561,6 @@ impl ShoeboxApp {
                     cx.notify();
                 })))
             })
-            .when_some(self.ephemeral_collection(), |d, id| {
-                d.child(chip("keep-col", "Keep this collection", true).on_click(cx.listener(move |this, _, _, cx| {
-                    let name = this.view_title();
-                    this.open_prompt(PromptKind::KeepCollection(id), "Keep collection as", &name, cx)
-                })))
-            })
             .child(
                 // Segmented zoom control.
                 div()
@@ -627,15 +625,8 @@ impl ShoeboxApp {
                             })),
                     ))
                     .when(self.view != View::Desktop, |d| d.child(
-                        pill("spree-here", "Start spree", true).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            let q = if this.selection.len() > 1 {
-                                Query::new().with(Filter::Ids(this.selected_ids()))
-                            } else {
-                                this.current_query()
-                            };
-                            this.menu = Some(Menu { kind: MenuKind::NewSpree(q), pos: ev.position() });
-                            cx.notify();
-                        })),
+                        pill("spree-here", if self.starting_spree { "Starting…" } else { "Start spree" }, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.start_visible_spree(cx))),
                     )),
             )
             .when_some(folder, |d, folder| d.child(self.render_breadcrumbs(&folder, cx)))
@@ -656,17 +647,6 @@ impl ShoeboxApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(View::Folder(ancestor.clone()), cx))));
         }
         row
-    }
-
-    fn ephemeral_collection(&self) -> Option<i64> {
-        match self.view {
-            View::Collection(id) => self
-                .collections
-                .iter()
-                .find(|c| c.id == id && c.kind == CollectionKind::Ephemeral)
-                .map(|c| c.id),
-            _ => None,
-        }
     }
 
     // ------------------------------------------------------------ centre

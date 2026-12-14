@@ -328,6 +328,7 @@ pub struct SpreeBucket {
     pub position: i64,
     pub collection_id: i64,
     pub count: u32,
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

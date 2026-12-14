@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = include_str!("schema.sql");
 
 static HLC: OnceLock<Hlc> = OnceLock::new();
@@ -84,6 +84,10 @@ impl Catalog {
             if version == 1 {
                 migrate_v1_shoots(&tx)?;
             }
+            tx.execute(
+                "DELETE FROM collection_members WHERE collection_id IN (SELECT id FROM collections WHERE kind = ?1)",
+                [CollectionKind::Ephemeral.to_i64()],
+            )?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             tx.commit()?;
         } else if version > SCHEMA_VERSION {
@@ -880,9 +884,9 @@ impl Catalog {
                     (SELECT m.asset_id FROM collection_members m JOIN assets a ON a.id = m.asset_id
                        WHERE m.collection_id = c.id AND a.deleted = 0
                        ORDER BY a.rating DESC, a.taken_at DESC LIMIT 1)
-             FROM collections c WHERE c.deleted = 0 ORDER BY c.kind, c.name COLLATE NOCASE",
+             FROM collections c WHERE c.deleted = 0 AND c.kind != ?1 ORDER BY c.kind, c.name COLLATE NOCASE",
         )?;
-        let rows = st.query_map([], |r| {
+        let rows = st.query_map([CollectionKind::Ephemeral.to_i64()], |r| {
             Ok(Collection {
                 id: r.get(0)?,
                 uid: r.get(1)?,
@@ -916,10 +920,13 @@ impl Catalog {
                  ON CONFLICT(collection_id, asset_id) DO UPDATE SET excluded = 0, hlc = ?4, origin_device = ?5",
             )?;
             // Membership of this collection is immediate; parents catch up on rebuild_members.
-            let mut mem = tx.prepare("INSERT OR IGNORE INTO collection_members (collection_id, asset_id) VALUES (?1, ?2)")?;
+            let mut mem = tx.prepare(
+                "INSERT OR IGNORE INTO collection_members (collection_id, asset_id)
+                 SELECT id, ?2 FROM collections WHERE id = ?1 AND kind = ?3 AND deleted = 0",
+            )?;
             for a in ids {
                 st.execute(params![id, a, now, h, d])?;
-                mem.execute(params![id, a])?;
+                mem.execute(params![id, a, CollectionKind::Manual.to_i64()])?;
             }
         }
         tx.commit()?;
@@ -983,10 +990,11 @@ impl Catalog {
             "SELECT l.id, l.collection_id, l.source_id, l.dir, l.child_id FROM collection_links l
              JOIN collections c ON c.id = l.collection_id
              LEFT JOIN collections k ON k.id = l.child_id
-             WHERE c.deleted = 0 AND (l.child_id IS NULL OR k.deleted = 0)
+             WHERE c.deleted = 0 AND c.kind != ?1
+               AND (l.child_id IS NULL OR (k.deleted = 0 AND k.kind != ?1))
              ORDER BY l.added_at, l.id",
         )?;
-        let rows = st.query_map([], |r| {
+        let rows = st.query_map([CollectionKind::Ephemeral.to_i64()], |r| {
             let source: Option<String> = r.get(2)?;
             let dir: Option<String> = r.get(3)?;
             let child: Option<i64> = r.get(4)?;
@@ -1023,8 +1031,8 @@ impl Catalog {
         // Keep the input snapshot and replacement atomic with respect to scans and edits.
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
         let cols: Vec<i64> = {
-            let mut st = self.conn.prepare("SELECT id FROM collections WHERE deleted = 0 AND kind != ?1")?;
-            let rows = st.query_map([CollectionKind::Smart.to_i64()], |r| r.get(0))?;
+            let mut st = self.conn.prepare("SELECT id FROM collections WHERE deleted = 0 AND kind = ?1")?;
+            let rows = st.query_map([CollectionKind::Manual.to_i64()], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut included: HashMap<i64, Vec<AssetId>> = HashMap::new();
@@ -1162,23 +1170,47 @@ impl Catalog {
     /// Keep an ephemeral (spree bucket) collection as a regular one.
     pub fn promote_collection(&self, id: i64, name: &str) -> Result<()> {
         let (h, d) = self.stamp();
-        self.conn.execute(
-            "UPDATE collections SET kind = ?2, name = ?3, hlc = ?4, origin_device = ?5 WHERE id = ?1",
+        let tx = self.conn.unchecked_transaction()?;
+        let updated = tx.execute(
+            "UPDATE collections SET kind = ?2, name = ?3, hlc = ?4, origin_device = ?5 WHERE id = ?1 AND deleted = 0",
             params![id, CollectionKind::Manual.to_i64(), name, h, d],
         )?;
+        if updated == 0 {
+            return Err(anyhow!("collection no longer exists"));
+        }
+        tx.execute("UPDATE spree_buckets SET name = ?2 WHERE collection_id = ?1", params![id, name])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_members (collection_id, asset_id)
+             SELECT collection_id, asset_id FROM collection_items WHERE collection_id = ?1 AND excluded = 0",
+            [id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn delete_collection(&self, id: i64) -> Result<()> {
         let (h, d) = self.stamp();
         let tx = self.conn.unchecked_transaction()?;
+        let spree_bucket: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM spree_buckets WHERE collection_id = ?1)",
+            [id], |r| r.get(0),
+        )?;
         tx.execute(
-            "UPDATE collections SET deleted = 1, hlc = ?2, origin_device = ?3 WHERE id = ?1",
-            params![id, h, d],
+            "UPDATE collections SET deleted = NOT ?4, kind = CASE WHEN ?4 THEN ?5 ELSE kind END,
+                    hlc = ?2, origin_device = ?3 WHERE id = ?1",
+            params![id, h, d, spree_bucket, CollectionKind::Ephemeral.to_i64()],
         )?;
         tx.execute("DELETE FROM collection_items WHERE collection_id = ?1", [id])?;
         tx.execute("DELETE FROM collection_links WHERE collection_id = ?1 OR child_id = ?1", [id])?;
         tx.execute("DELETE FROM collection_members WHERE collection_id = ?1", [id])?;
+        if spree_bucket {
+            tx.execute(
+                "INSERT INTO collection_items (collection_id, asset_id, added_at, hlc, origin_device)
+                 SELECT ?1, d.asset_id, d.decided_at, ?2, ?3 FROM spree_decisions d
+                 JOIN spree_buckets b ON b.id = d.bucket_id WHERE b.collection_id = ?1",
+                params![id, h, d],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1201,6 +1233,9 @@ impl Catalog {
             return Err(anyhow!("a spree needs at least one bucket"));
         }
         let ids = self.query_ids(query)?;
+        if ids.is_empty() {
+            return Err(anyhow!("No photos match this spree"));
+        }
         let (h, d) = self.stamp();
         let now = now_millis();
         let tx = self.conn.unchecked_transaction()?;
@@ -1277,12 +1312,14 @@ impl Catalog {
             .optional()?;
         let Some(mut s) = base else { return Ok(None) };
         let mut st = self.conn.prepare_cached(
-            "SELECT b.id, b.name, b.key, b.color, b.position, b.collection_id,
-                    (SELECT count(*) FROM spree_decisions d WHERE d.bucket_id = b.id)
-             FROM spree_buckets b WHERE b.spree_id = ?1 ORDER BY b.position",
+            "SELECT b.id, CASE WHEN c.kind = ?2 AND c.deleted = 0 THEN c.name ELSE b.name END,
+                    b.key, b.color, b.position, b.collection_id,
+                    (SELECT count(*) FROM spree_decisions d WHERE d.bucket_id = b.id),
+                    c.kind = ?2 AND c.deleted = 0
+             FROM spree_buckets b JOIN collections c ON c.id = b.collection_id WHERE b.spree_id = ?1 ORDER BY b.position",
         )?;
         s.buckets = st
-            .query_map([id], |r| {
+            .query_map(params![id, CollectionKind::Manual.to_i64()], |r| {
                 Ok(SpreeBucket {
                     id: r.get(0)?,
                     name: r.get(1)?,
@@ -1291,6 +1328,7 @@ impl Catalog {
                     position: r.get(4)?,
                     collection_id: r.get(5)?,
                     count: r.get::<_, i64>(6)? as u32,
+                    saved: r.get(7)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1320,6 +1358,16 @@ impl Catalog {
     pub fn spree_decide(&self, spree_id: i64, asset: AssetId, bucket: Option<i64>) -> Result<i64> {
         let now = now_millis();
         let tx = self.conn.unchecked_transaction()?;
+        Self::require_active_spree(&tx, spree_id)?;
+        if let Some(id) = bucket {
+            let valid: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM spree_buckets WHERE id = ?1 AND spree_id = ?2)",
+                params![id, spree_id], |row| row.get(0),
+            )?;
+            if !valid {
+                return Err(anyhow!("bucket does not belong to this spree"));
+            }
+        }
         // Remove from whichever bucket collection held it before.
         for table in ["collection_items", "collection_members"] {
             tx.execute(
@@ -1349,8 +1397,9 @@ impl Catalog {
             )?;
             tx.execute(
                 "INSERT OR IGNORE INTO collection_members (collection_id, asset_id)
-                 SELECT collection_id, ?2 FROM spree_buckets WHERE id = ?1",
-                params![b, asset],
+                 SELECT b.collection_id, ?2 FROM spree_buckets b JOIN collections c ON c.id = b.collection_id
+                 WHERE b.id = ?1 AND c.kind = ?3 AND c.deleted = 0",
+                params![b, asset, CollectionKind::Manual.to_i64()],
             )?;
         }
         let pos: i64 = tx.query_row(
@@ -1395,6 +1444,7 @@ impl Catalog {
     /// the cursor back on it.
     pub fn spree_undo(&self, spree_id: i64) -> Result<Option<AssetId>> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::require_active_spree(&tx, spree_id)?;
         let last: Option<(AssetId, Option<i64>)> = tx
             .query_row(
                 "SELECT asset_id, bucket_id FROM spree_decisions WHERE spree_id = ?1 ORDER BY seq DESC LIMIT 1",
@@ -1429,6 +1479,17 @@ impl Catalog {
             "UPDATE sprees SET cursor = ?2, updated_at = ?3 WHERE id = ?1",
             params![spree_id, pos.max(0), now_millis()],
         )?;
+        Ok(())
+    }
+
+    fn require_active_spree(conn: &Connection, id: i64) -> Result<()> {
+        let active: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sprees WHERE id = ?1 AND status = ?2 AND deleted = 0)",
+            params![id, SpreeStatus::Active.to_i64()], |row| row.get(0),
+        )?;
+        if !active {
+            return Err(anyhow!("Reopen this archived spree before sorting"));
+        }
         Ok(())
     }
 

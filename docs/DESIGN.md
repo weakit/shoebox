@@ -37,7 +37,7 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
 - **Left sidebar (256 px):**
   - Dock shortcuts for Desktop, All Photos, and adding a source
   - Library (Not in a collection, Duplicates)
-  - Sprees, with progress
+  - Active sprees, with progress, and a separate Spree archive entry
   - Collections
   - People & things
   - Files, with source availability dots
@@ -87,7 +87,7 @@ photo tiles stay still while scrolling.
 | Desktop | arrows move focus · Shift+arrows extend selection · Cmd/Ctrl+A select all folders · Enter open · Esc clear · F5 refresh · Shift+F10 context menu |
 | Grid and viewer | `0`–`5` rating · `6` red · `7` yellow · `8` green · `9` blue |
 | Viewer | ←/→ browse · `H` histogram · `I` EXIF line · Esc back |
-| Spree | bucket keys (←/→/↑ or 1–9) · ↓ or `S` skip · ↑ previous (when no bucket uses ↑) · Backspace or ⌘Z undo · Esc saves and exits |
+| Spree | F2 rename in place · ←/→ sort · ↓ or `S` skip · ↑ previous · Backspace or ⌘Z undo · Esc saves and exits |
 
 ## Earlier screenshots
 

@@ -126,19 +126,20 @@ well; expect 20–30 KB for real photos.
 - [x] Desktop wallpaper selection, refresh, folder marquee selection, session-only icon arrangement, sort and icon-size controls.
 - [x] A single-folder collection appears as a photo stack with an Explore as folder context action.
 - [x] People and things: person, animal, object, place or custom. Tag, untag and filter.
-- [x] Collections: manual, ephemeral (spree buckets) and smart (core only).
-  An ephemeral collection can be kept as a permanent one.
+- [x] Collections: manual and smart (core only). Unnamed spree groups stay private.
 - [x] Move to the OS trash after a confirmation. RAW+JPEG siblings and duplicate copies are included.
 - [ ] Drag and drop photos onto collections in the sidebar.
 
 ### Sprees
 - [x] Create a spree from the current photo view, a selection, or a collection.
-- [x] Bucket presets: swipe (Nope / Keep), three-way, and client delivery.
-- [x] Each bucket is backed by an ephemeral collection that fills live.
+- [x] One-click start with two groups and a name generated from the view and time.
+- [x] Click the spree title or press F2 to rename in place.
+- [x] Draft groups are private; use Name & save or Save & open to publish a collection.
 - [x] Keys: arrows or number keys to sort, ↓ to skip, ↑ to go back, Backspace or ⌘Z to undo.
 - [x] Changing your mind moves the photo between buckets.
 - [x] Save and exit at any time. Resuming lands on the next undecided photo.
-- [x] Complete or reopen a spree. Deleting a spree keeps the collections you chose to keep.
+- [x] Finished sprees move to the archive and can be reviewed or reopened there.
+- [x] macOS full-screen hides the app-drawn title bar.
 - [ ] Custom bucket editor: names, keys and colours.
 - [ ] Trackpad swipe and drag gestures.
 
