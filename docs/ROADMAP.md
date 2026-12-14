@@ -121,8 +121,8 @@ well; expect 20–30 KB for real photos.
 - [x] Existing shoots and sections migrate to collections; no separate shoot interface.
 - [x] Aspect-ratio-aware masonry in justified rows or staggered columns.
 - [x] Explorer-style folder tiles with photo covers, breadcrumbs, back/forward navigation, and right-click collection actions.
-- [x] Square mosaic tiles enlarge on hover. A longer hover temporarily previews the photo in the inspector without covering the mosaic.
-- [x] The inspector shows the histogram for the selected photo, or folder/collection details when no photo is selected.
+- [x] Square mosaic tiles enlarge on hover. A longer hover previews the photo in the gallery pane, with metadata and histogram in the inspector.
+- [x] Outside the hover or full viewer, the inspector shows folder or collection details, including linked names, capture dates and file formats.
 - [x] Viewer stays in the gallery pane, with photo details in the inspector and the dock intact.
 - [x] Desktop wallpaper selection, refresh, folder marquee selection, session-only icon arrangement, sort and icon-size controls.
 - [x] A single-folder collection appears as a photo stack with an Explore as folder context action.

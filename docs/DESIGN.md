@@ -61,12 +61,13 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   A collection with just one folder link gets a photo-stack shortcut that
   opens the collection. Right-click it and choose Explore as folder to browse
   its original files.
-- **Inspector:** Shows folder or collection details until a photo is selected.
-  The photo inspector starts with a histogram rather than a large thumbnail.
-  After about 650 ms of hovering a mosaic tile, the inspector temporarily shows
-  that image; moving off the tile restores the previous inspector. Click the
-  hovered tile to open the viewer. The viewer stays inside the gallery pane
-  and supports scroll or pinch to zoom and dragging to pan.
+- **Inspector:** In Browse, shows folder or collection details, linked sources,
+  capture dates and format counts when known. After about 650 ms of hovering a
+  tile, the gallery pane opens a large temporary preview while the inspector
+  shows that photo's histogram and metadata. Move the pointer or press Esc to
+  dismiss it, or click to open the full viewer. The full viewer keeps the same
+  photo details in the inspector; leaving either preview restores the folder
+  or collection details.
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.

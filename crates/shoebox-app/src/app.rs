@@ -73,6 +73,36 @@ pub struct SpreeState {
     pub flash: Option<(Rgba, String, Instant)>,
 }
 
+pub struct HoverPreview {
+    pub id: AssetId,
+    pub origin: Point<Pixels>,
+    pub detail: Option<AssetDetail>,
+}
+
+#[derive(Default)]
+pub struct ViewSummary {
+    pub first_capture: Option<i64>,
+    pub last_capture: Option<i64>,
+    pub formats: Vec<(AssetKind, usize)>,
+}
+
+impl ViewSummary {
+    fn from_items(items: &[GridItem]) -> Self {
+        let mut summary = Self::default();
+        let mut counts = HashMap::new();
+        for item in items {
+            *counts.entry(item.kind).or_default() += 1;
+            if let Some(taken) = item.taken_at {
+                summary.first_capture = Some(summary.first_capture.map_or(taken, |first| first.min(taken)));
+                summary.last_capture = Some(summary.last_capture.map_or(taken, |last| last.max(taken)));
+            }
+        }
+        summary.formats = counts.into_iter().collect();
+        summary.formats.sort_by_key(|(kind, count)| (std::cmp::Reverse(*count), kind.to_i64()));
+        summary
+    }
+}
+
 #[derive(Default)]
 struct HistorySwipe {
     offset: f32,
@@ -150,6 +180,7 @@ pub struct ShoeboxApp {
     pub descending: bool,
 
     pub items: Vec<GridItem>,
+    pub view_summary: ViewSummary,
     pub index_of: HashMap<AssetId, usize>,
     query_gen: u64,
     pub loading: bool,
@@ -181,7 +212,7 @@ pub struct ShoeboxApp {
     pub selected_folder: Option<FolderRef>,
     pub desktop: crate::desktop::Desktop,
     pub hover_timer: Option<Task<()>>,
-    pub peek: Option<AssetId>,
+    pub peek: Option<HoverPreview>,
     pub inspector_histogram: Option<(ImageId, Box<images::Histogram>)>,
     pub histogram_pending: Option<ImageId>,
     pub viewer_zoom: f32,
@@ -245,6 +276,7 @@ impl ShoeboxApp {
             sort: SortKey::CaptureTime,
             descending: true,
             items: vec![],
+            view_summary: ViewSummary::default(),
             index_of: HashMap::new(),
             query_gen: 0,
             loading: false,
@@ -358,7 +390,9 @@ impl ShoeboxApp {
         let task = cx.background_executor().spawn(async move {
             let c = Catalog::open(&path, &dev)?;
             let tree = sources.iter().map(|id| c.folder_tree(id)).collect::<anyhow::Result<Vec<_>>>()?;
-            anyhow::Ok((c.query_grid(&q)?, tree))
+            let items = c.query_grid(&q)?;
+            let summary = ViewSummary::from_items(&items);
+            anyhow::Ok((items, tree, summary))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -368,9 +402,10 @@ impl ShoeboxApp {
                 }
                 this.loading = false;
                 match result {
-                    Ok((items, tree)) => {
+                    Ok((items, tree, summary)) => {
                         this.set_items(items);
                         this.folders = tree;
+                        this.view_summary = summary;
                     }
                     Err(e) => this.toast(format!("Query failed: {e}")),
                 }
@@ -387,6 +422,9 @@ impl ShoeboxApp {
         self.items = items;
         self.layout_key = None;
         self.index_of = self.items.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
+        if self.peek.as_ref().is_some_and(|peek| !self.index_of.contains_key(&peek.id)) {
+            self.peek = None;
+        }
         self.selection.retain(|id| self.index_of.contains_key(id));
         self.cursor = cursor_id.and_then(|id| self.index_of.get(&id).copied());
         self.anchor = anchor_id.and_then(|id| self.index_of.get(&id).copied());
@@ -425,6 +463,7 @@ impl ShoeboxApp {
         self.peek = None;
         self.folders.clear();
         self.items.clear();
+        self.view_summary = ViewSummary::default();
         self.layout_key = None;
         self.index_of.clear();
         self.selection.clear();
@@ -448,6 +487,9 @@ impl ShoeboxApp {
                 if let Some(&i) = self.index_of.get(&r.id) {
                     if (self.items[i].width, self.items[i].height) != (r.width, r.height) {
                         self.layout_key = None;
+                    }
+                    if self.items[i].taken_at != r.taken_at || self.items[i].kind != r.kind {
+                        self.needs_requery = true;
                     }
                     self.items[i] = r;
                 }
@@ -776,6 +818,40 @@ impl ShoeboxApp {
     }
 
     // ------------------------------------------------------------ viewer
+
+    pub fn begin_peek(&mut self, id: AssetId, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        self.peek = Some(HoverPreview { id, origin, detail: None });
+        let path = self.paths.catalog.clone();
+        let device = self.paths.device_id.clone();
+        let details = cx.background_executor().spawn(async move {
+            Catalog::open(&path, &device).and_then(|c| c.asset_detail(id))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(detail) = details.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(peek) = this.peek.as_mut().filter(|p| p.id == id) {
+                        peek.detail = detail;
+                        cx.notify();
+                    }
+                });
+            }
+        }).detach();
+        self.fetch_viewer(id, false, cx);
+        cx.notify();
+    }
+
+    pub fn peek_image(&self, id: AssetId) -> Option<std::sync::Arc<RenderImage>> {
+        self.viewer_cache.iter().find(|v| v.id == id).map(|v| v.image.clone())
+    }
+
+    pub fn commit_peek(&mut self, id: AssetId, zoom_delta: f32, cx: &mut Context<Self>) {
+        if let Some(&index) = self.index_of.get(&id) {
+            self.click_item(index, Modifiers::default(), 2, cx);
+            if zoom_delta > 0. {
+                self.zoom_viewer(zoom_delta, cx);
+            }
+        }
+    }
 
     pub fn open_viewer(&mut self, cx: &mut Context<Self>) {
         if self.cursor.is_none() && !self.items.is_empty() {

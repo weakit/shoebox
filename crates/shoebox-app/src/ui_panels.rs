@@ -13,20 +13,23 @@ impl ShoeboxApp {
 
     pub fn render_inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().id("inspector").flex().flex_col().gap_3().p_3().size_full().overflow_y_scroll();
-        if let Some(id) = self.peek.filter(|id| {
-            self.mode == Mode::Browse && self.menu.is_none() && self.prompt.is_none() && self.index_of.contains_key(id)
+        if let Some(peek) = self.peek.as_ref().filter(|peek| {
+            self.mode == Mode::Browse && self.menu.is_none() && self.prompt.is_none() && self.index_of.contains_key(&peek.id)
         }) {
-            let preview = self.thumbs.get(id).or_else(|| {
-                let hash = self.index_of.get(&id).and_then(|&i| self.items.get(i))?.thumbhash.as_deref();
-                self.thumbs.placeholder(id, hash)
-            });
-            self.pump_thumbs(cx);
-            return card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden()
-                .child(body.child(section("Hover preview", div().p_2().h(px(220.)).bg(c::sunken())
-                    .when_some(preview, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Contain))))));
+            let (id, detail) = (peek.id, peek.detail.clone());
+            let histogram = self.inspector_histogram_for(id, cx);
+            body = body.child(section("Preview histogram", histogram.unwrap_or_else(|| {
+                div().p_3().text_color(c::muted()).child("No image data yet")
+            })));
+            body = if let Some(detail) = detail {
+                body.child(self.render_photo_metadata(&detail, false, cx))
+            } else {
+                body.child(div().p_3().text_color(c::muted()).child("Loading photo details…"))
+            };
+            return card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden().child(body);
         }
         let sel = self.selection.len();
-        let Some(d) = self.detail.as_ref().filter(|d| Some(d.id) == self.cursor_id()).cloned() else {
+        let Some(d) = self.detail.as_ref().filter(|d| self.mode == Mode::Viewer && Some(d.id) == self.cursor_id()).cloned() else {
             return card()
                 .w(px(INSPECTOR_W))
                 .flex_none()
@@ -113,37 +116,7 @@ impl ShoeboxApp {
                 .child(div().flex().items_center().justify_between().child(stars).child(labels)),
         );
 
-        // Camera stats.
-        let mut grid = div().flex().flex_wrap().gap_1p5();
-        if let Some(v) = d.iso {
-            grid = grid.child(stat("ISO", v.to_string()));
-        }
-        if let Some(v) = d.aperture {
-            grid = grid.child(stat("Aperture", format!("f/{v:.1}").replace(".0", "")));
-        }
-        if let Some(v) = d.shutter {
-            grid = grid.child(stat("Shutter", theme::fmt_shutter(v)));
-        }
-        if let Some(v) = d.focal_length {
-            grid = grid.child(stat("Focal", format!("{v:.0} mm")));
-        }
-        if let (Some(w), Some(h)) = (d.width, d.height) {
-            grid = grid.child(stat("Size", format!("{w}×{h}")));
-        }
-        grid = grid.child(stat("File", theme::fmt_bytes(d.file_size)));
-        let mut info = div().p_3().flex().flex_col().gap_2();
-        if let Some(t) = d.taken_at {
-            info = info.child(div().font_weight(FontWeight::MEDIUM).child(theme::fmt_time(t)));
-        }
-        let cam = d.camera_model.clone().unwrap_or_else(|| "Unknown camera".into());
-        info = info
-            .child(self.filter_link("cam-link", cam.clone(), d.camera_model.clone().map(Filter::Camera), cx))
-            .when_some(d.lens.clone(), |i, lens| i.child(self.filter_link("lens-link", lens.clone(), Some(Filter::Lens(lens)), cx)))
-            .child(grid);
-        if let Some((lat, lon)) = d.gps {
-            info = info.child(div().text_size(px(11.5)).text_color(c::muted()).child(format!("⌖ {lat:.4}, {lon:.4}")));
-        }
-        body = body.child(section("Camera", info));
+        body = body.child(self.render_photo_metadata(&d, true, cx));
 
         // Organisation.
         let mut org = div().p_3().flex().flex_col().gap_2().child(label("People & things"));
@@ -202,6 +175,46 @@ impl ShoeboxApp {
         card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden().child(body)
     }
 
+    fn render_photo_metadata(&self, d: &AssetDetail, interactive: bool, cx: &mut Context<Self>) -> Div {
+        // Camera stats.
+        let mut grid = div().flex().flex_wrap().gap_1p5();
+        if let Some(v) = d.iso {
+            grid = grid.child(stat("ISO", v.to_string()));
+        }
+        if let Some(v) = d.aperture {
+            grid = grid.child(stat("Aperture", format!("f/{v:.1}").replace(".0", "")));
+        }
+        if let Some(v) = d.shutter {
+            grid = grid.child(stat("Shutter", theme::fmt_shutter(v)));
+        }
+        if let Some(v) = d.focal_length {
+            grid = grid.child(stat("Focal", format!("{v:.0} mm")));
+        }
+        if let (Some(w), Some(h)) = (d.width, d.height) {
+            grid = grid.child(stat("Size", format!("{w}×{h}")));
+        }
+        grid = grid.child(stat("File", theme::fmt_bytes(d.file_size)));
+        let mut info = div().p_3().flex().flex_col().gap_2();
+        if let Some(t) = d.taken_at {
+            info = info.child(div().font_weight(FontWeight::MEDIUM).child(theme::fmt_time(t)));
+        }
+        let cam = d.camera_model.clone().unwrap_or_else(|| "Unknown camera".into());
+        info = info.when_some(d.files.first(), |d, file| {
+            d.child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(file.file_name.clone()))
+        });
+        info = if interactive {
+            info.child(self.filter_link("cam-link", cam, d.camera_model.clone().map(Filter::Camera), cx))
+                .when_some(d.lens.clone(), |i, lens| i.child(self.filter_link("lens-link", lens.clone(), Some(Filter::Lens(lens)), cx)))
+        } else {
+            info.child(cam).when_some(d.lens.clone(), |i, lens| i.child(div().text_color(c::muted()).child(lens)))
+        };
+        info = info.child(grid.child(stat("Format", d.kind.label())));
+        if let Some((lat, lon)) = d.gps {
+            info = info.child(div().text_size(px(11.5)).text_color(c::muted()).child(format!("⌖ {lat:.4}, {lon:.4}")));
+        }
+        section("Photo details", info)
+    }
+
     fn render_inspector_context(&self) -> Div {
         let folder = self.selected_folder.as_ref().or_else(|| match &self.view {
             View::Folder(folder) => Some(folder),
@@ -209,9 +222,24 @@ impl ShoeboxApp {
         });
         if let Some(folder) = folder {
             if let Some(source) = self.sources.iter().find(|source| source.id == folder.source_id) {
-                let node = self.folders.iter().find(|tree| tree.source_id == source.id)
-                    .and_then(|tree| tree.get(&folder.dir));
+                let tree = self.folders.iter().find(|tree| tree.source_id == source.id);
+                let node = tree.and_then(|tree| tree.get(&folder.dir));
                 let path = std::path::Path::new(&source.root_path).join(&folder.dir);
+                let mut children = div().flex().flex_col().gap_1();
+                if let Some(tree) = tree {
+                    let subfolders = tree.children(&folder.dir, false);
+                    if !subfolders.is_empty() {
+                        children = children.child(label("Subfolders"));
+                        for child in subfolders.iter().take(6) {
+                            children = children.child(div().flex().justify_between().gap_2()
+                                .child(div().min_w_0().truncate().child(child.name.clone()))
+                                .child(div().text_color(c::muted()).child(child.total.to_string())));
+                        }
+                        if subfolders.len() > 6 {
+                            children = children.child(div().text_color(c::muted()).child(format!("+{} more", subfolders.len() - 6)));
+                        }
+                    }
+                }
                 return section("Folder", div().p_3().flex().flex_col().gap_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD)
                         .child(if folder.dir.is_empty() { source.name.clone() } else { folder.name().to_owned() }))
@@ -221,20 +249,48 @@ impl ShoeboxApp {
                         .child(if self.online.contains(&source.id) { "Available on this device" } else { "Source offline" }))
                     .when_some(node, |d, node| d.child(div().flex().flex_wrap().gap_2()
                         .child(stat("Direct photos", node.direct.to_string()))
-                        .child(stat("Including subfolders", node.total.to_string()))
-                        .child(stat("Subfolders", node.children.len().to_string())))));
+                        .child(stat("Only in subfolders", node.total.saturating_sub(node.direct).to_string()))
+                        .child(stat("Unfiled", node.unsorted.to_string()))))
+                    .child(children)
+                    .when(matches!(&self.view, View::Folder(active) if active == folder),
+                        |d| d.child(self.render_view_summary())));
             }
         }
         if let View::Collection(id) = self.view {
             if let Some(collection) = self.collections.iter().find(|collection| collection.id == id) {
-                let includes = self.collection_links.iter().filter(|link| link.collection_id == id).count();
                 let count = if collection.kind == CollectionKind::Smart { self.items.len() } else { collection.count as usize };
+                let mut includes = div().flex().flex_col().gap_1();
+                let mut links = self.collection_links.iter().filter(|link| link.collection_id == id).peekable();
+                if links.peek().is_some() {
+                    includes = includes.child(label("Includes"));
+                    for link in links.by_ref().take(8) {
+                        let (kind, name) = match &link.target {
+                            LinkTarget::Folder(folder) => {
+                                let source = self.sources.iter().find(|s| s.id == folder.source_id).map_or("Source", |s| &s.name);
+                                ("Folder", if folder.dir.is_empty() { source.to_owned() } else { format!("{source} / {}", folder.dir) })
+                            }
+                            LinkTarget::Collection(child) => ("Collection", self.collections.iter()
+                                .find(|c| c.id == *child).map_or_else(|| "Unavailable collection".into(), |c| c.name.clone())),
+                        };
+                        includes = includes.child(div().flex().flex_col()
+                            .child(div().text_size(px(10.)).text_color(c::muted()).child(kind))
+                            .child(div().truncate().child(name)));
+                    }
+                    let remaining = links.count();
+                    if remaining > 0 {
+                        includes = includes.child(div().text_color(c::muted()).child(format!("+{remaining} more")));
+                    }
+                }
                 return section("Collection", div().p_3().flex().flex_col().gap_2()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(collection.name.clone()))
+                    .child(div().text_size(px(11.)).text_color(c::muted())
+                        .child(format!("Created {}", theme::fmt_time(collection.created_at))))
+                    .when_some(collection.spree_id.and_then(|spree| self.sprees.iter().find(|s| s.id == spree)),
+                        |d, spree| d.child(div().text_color(c::muted()).child(format!("Saved from {}", spree.name))))
                     .when(!collection.description.is_empty(), |d| d.child(collection.description.clone()))
-                    .child(div().flex().flex_wrap().gap_2()
-                        .child(stat("Photos", count.to_string()))
-                        .child(stat("Linked folders or collections", includes.to_string())))
+                    .child(stat("Collection total", count.to_string()))
+                    .child(includes)
+                    .child(self.render_view_summary())
                     .when_some(collection.drive_link.clone(), |d, link| {
                         d.child(div().truncate().text_size(px(11.)).text_color(c::muted()).child(link))
                     }));
@@ -242,7 +298,25 @@ impl ShoeboxApp {
         }
         section("Library", div().p_3().flex().flex_col().gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.view_title()))
-            .child(stat("Photos in this view", self.items.len().to_string())))
+            .child(self.render_view_summary()))
+    }
+
+    fn render_view_summary(&self) -> Div {
+        let summary = &self.view_summary;
+        let mut body = div().flex().flex_col().gap_2().pt_2().child(label("In this view"));
+        if let Some(first) = summary.first_capture {
+            let mut dates = div().flex().flex_col().gap_1()
+                .child(stat("Earliest capture", theme::fmt_time(first)));
+            if let Some(last) = summary.last_capture.filter(|&last| last != first) {
+                dates = dates.child(stat("Latest capture", theme::fmt_time(last)));
+            }
+            body = body.child(dates);
+        }
+        body.child(div().flex().flex_wrap().gap_1p5().children(
+            summary.formats.iter().map(|(kind, count)| stat(kind.label(), count.to_string())),
+        )).when(self.items.is_empty(), |d| d.child(div().text_color(c::muted()).child(
+            if self.loading { "Loading photos…" } else { "No matching photos" },
+        )))
     }
 
     fn filter_link(&self, id: &'static str, text: String, f: Option<Filter>, cx: &mut Context<Self>) -> impl IntoElement {
@@ -273,6 +347,49 @@ impl ShoeboxApp {
         }
         let hash = self.cat.grid_items(&[id]).ok()?.into_iter().next()?.thumbhash;
         self.thumbs.placeholder(id, hash.as_deref()).map(|p| (p, false))
+    }
+
+    pub fn render_peek(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((id, origin)) = self.peek.as_ref().map(|p| (p.id, p.origin)) else { return div().into_any_element() };
+        let image = self.peek_image(id).or_else(|| self.stage_image(id).map(|(image, _)| image));
+        div().id("photo-peek").absolute().inset_0().occlude().cursor_pointer()
+            .flex().flex_col().items_center().justify_center().gap_3()
+            .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
+                if !*inside && this.peek.as_ref().is_some_and(|peek| peek.id == id) {
+                    this.peek = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let dx = f32::from(ev.position.x - origin.x);
+                let dy = f32::from(ev.position.y - origin.y);
+                if dx * dx + dy * dy > 36. {
+                    this.peek = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.commit_peek(id, 0., cx)))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(40.)).y);
+                if dy != 0. {
+                    this.commit_peek(id, dy.abs(), cx);
+                }
+                cx.stop_propagation();
+            }))
+            .on_pinch(cx.listener(move |this, ev: &PinchEvent, _, cx| {
+                if ev.delta > 0. {
+                    this.commit_peek(id, ev.delta.ln_1p() / 0.003, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().w(relative(0.88)).h(relative(0.82)).when_some(image, |d, image| {
+                d.child(img(image).size_full().object_fit(ObjectFit::Contain))
+            }))
+            .child(div().text_color(c::text2()).child("Click to open · Move to dismiss"))
+            .with_animation(("peek", id as u64), Animation::new(std::time::Duration::from_millis(150)), |d, t| {
+                d.bg(with_alpha(c::sunken(), 0.96 * t)).opacity(0.65 + 0.35 * t)
+            })
+            .into_any_element()
     }
 
     fn render_stage(&mut self, id: Option<AssetId>, cx: &mut Context<Self>) -> Div {
