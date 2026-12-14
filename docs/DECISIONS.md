@@ -74,3 +74,9 @@ sections as collections. Neither including nor excluding photos changes original
 Use its dark slate palette and blue accent instead of approximating the look
 with near-black and violet. Keep the translucent look optional: opaque fills
 and simple shadows preserve the visual hierarchy without backdrop blur.
+
+### 2026-12-14 · Windows builds come from CI, with a static C runtime
+GPUI's D3D11 renderer compiles its HLSL shaders with `fxc.exe` at build time, and
+that only runs on Windows, so the `.exe` is built on a GitHub Actions Windows runner.
+`.cargo/config.toml` sets `+crt-static` for MSVC, so the exe does not need the
+Visual C++ Redistributable: it is one file to send.

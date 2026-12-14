@@ -29,9 +29,9 @@ a weak Windows laptop. It must also run on macOS and Linux.
 - [x] Cargo workspace: `shoebox-core`, `shoebox-index`, `shoebox-app`
 - [x] GPUI window builds on macOS (`runtime_shaders`, `font-kit`)
 - [x] Docs: roadmap, architecture, design, decisions, CLAUDE.md
-- [~] CI for macOS, Windows and Linux that uploads the Windows `.exe`. The workflow
-  is written (`.github/workflows/ci.yml`) but has **not run yet**: the repo has no
-  GitHub remote.
+- [x] CI for macOS, Windows and Linux that uploads the Windows `.exe`
+  (`.github/workflows/ci.yml`, also runnable by hand). The `.exe` links the C runtime
+  statically, so it is a single file with no installer.
 
 ## M1 · Core loop (current)
 
@@ -175,8 +175,9 @@ well; expect 20–30 KB for real photos.
 - [ ] A device list in the UI showing which photos are reachable from here.
 
 ## Known gaps and risks
-- **Windows has not been built or run yet.** GPUI 0.3 supports Windows (DirectX),
-  but the first real test must happen on her laptop. CI will produce the `.exe`.
+- **Windows builds in CI but has not been run on real hardware yet.** The first
+  real test must happen on her laptop. Windows release builds can't be
+  cross-compiled from macOS: GPUI's D3D11 shaders need `fxc.exe`, which only runs on Windows.
 - The text fields (search, prompts) are minimal: no cursor movement, selection or IME.
 - On macOS, `runtime_shaders` adds a little startup time.
 - **Thumbnail decoding uses the stored 384 px JPEG.** Very large grid cells on a
