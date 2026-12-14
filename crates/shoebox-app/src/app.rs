@@ -176,13 +176,14 @@ pub struct ShoeboxApp {
     pub viewer: Option<ViewerImage>,
     viewer_loading: Option<AssetId>,
     viewer_cache: Vec<ViewerImage>,
-    pub viewer_hist: bool,
     pub viewer_info: bool,
     pub hover_photo: Option<AssetId>,
     pub selected_folder: Option<FolderRef>,
     pub desktop: crate::desktop::Desktop,
     pub hover_timer: Option<Task<()>>,
-    pub peek: Option<(AssetId, Point<Pixels>)>,
+    pub peek: Option<AssetId>,
+    pub inspector_histogram: Option<(ImageId, Box<images::Histogram>)>,
+    pub histogram_pending: Option<ImageId>,
     pub viewer_zoom: f32,
     pub viewer_pan: Point<Pixels>,
     pub viewer_drag: Option<Point<Pixels>>,
@@ -267,13 +268,14 @@ impl ShoeboxApp {
             viewer: None,
             viewer_loading: None,
             viewer_cache: vec![],
-            viewer_hist: true,
             viewer_info: true,
             hover_photo: None,
             selected_folder: None,
             desktop: crate::desktop::Desktop::default(),
             hover_timer: None,
             peek: None,
+            inspector_histogram: None,
+            histogram_pending: None,
             viewer_zoom: 1.,
             viewer_pan: point(px(0.), px(0.)),
             viewer_drag: None,
@@ -890,10 +892,6 @@ impl ShoeboxApp {
         .detach();
     }
 
-    pub fn peek_image(&self, id: AssetId) -> Option<std::sync::Arc<RenderImage>> {
-        self.viewer_cache.iter().find(|v| v.id == id).map(|v| v.image.clone())
-    }
-
     // ------------------------------------------------------------ sprees
 
     pub fn start_spree(&mut self, query: Query, label: String, cx: &mut Context<Self>) {
@@ -1294,15 +1292,8 @@ impl ShoeboxApp {
         cx.notify();
     }
 
-    pub fn commit_peek(&mut self, id: AssetId, delta: f32, cx: &mut Context<Self>) {
-        if let Some(&index) = self.index_of.get(&id) {
-            self.click_item(index, Modifiers::default(), 2, cx);
-            self.zoom_viewer(delta, cx);
-        }
-    }
-
     pub fn browse_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
-        if self.mode != Mode::Browse || self.peek.is_some() || self.menu.is_some() || self.prompt.is_some() {
+        if self.mode != Mode::Browse || self.menu.is_some() || self.prompt.is_some() {
             return;
         }
         let delta = ev.delta.pixel_delta(px(28.));
@@ -1331,10 +1322,6 @@ impl ShoeboxApp {
             "left" | "up" => self.move_cursor(-1, false, cx),
             "right" | "down" | "space" => self.move_cursor(1, false, cx),
             "escape" | "enter" => self.close_overlay(cx),
-            "h" => {
-                self.viewer_hist = !self.viewer_hist;
-                cx.notify();
-            }
             "i" => {
                 self.viewer_info = !self.viewer_info;
                 cx.notify();
@@ -1369,10 +1356,6 @@ impl ShoeboxApp {
             (None, "down") | (None, "s") => self.spree_decide(None, cx),
             (None, "up") => self.spree_step(-1, cx),
             (None, "escape") => self.close_overlay(cx),
-            (None, "h") => {
-                self.viewer_hist = !self.viewer_hist;
-                cx.notify();
-            }
             _ => {}
         }
     }

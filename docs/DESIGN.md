@@ -61,12 +61,12 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   A collection with just one folder link gets a photo-stack shortcut that
   opens the collection. Right-click it and choose Explore as folder to browse
   its original files.
-- **Photo preview:** Square mosaic tiles grow slightly on hover. After about
-  650 ms, a temporary large preview opens; moving away dismisses it. Clicking,
-  scrolling, or pinching in the preview opens the persistent viewer. In the
-  viewer, zoom with scroll or pinch and drag with the hand cursor to pan.
-  Both previews stay inside the gallery pane. The navigation dock stays
-  in place, and the persistent viewer shows the photo's inspector beside it.
+- **Inspector:** Shows folder or collection details until a photo is selected.
+  The photo inspector starts with a histogram rather than a large thumbnail.
+  After about 650 ms of hovering a mosaic tile, the inspector temporarily shows
+  that image; moving off the tile restores the previous inspector. Click the
+  hovered tile to open the viewer. The viewer stays inside the gallery pane
+  and supports scroll or pinch to zoom and dragging to pan.
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
@@ -86,7 +86,7 @@ photo tiles stay still while scrolling.
 | Grid | arrows (shift extends) · Space/Enter open · ⌘A · `/` or ⌘F search · Esc clears · `i` inspector · `-`/`+` zoom · Delete trash · ⌘N new collection from selection |
 | Desktop | arrows move focus · Shift+arrows extend selection · Cmd/Ctrl+A select all folders · Enter open · Esc clear · F5 refresh · Shift+F10 context menu |
 | Grid and viewer | `0`–`5` rating · `6` red · `7` yellow · `8` green · `9` blue |
-| Viewer | ←/→ browse · `H` histogram · `I` EXIF line · Esc back |
+| Viewer | ←/→ browse · Histogram in the inspector · `I` EXIF line · Esc back |
 | Spree | F2 rename in place · ←/→ sort · ↓ or `S` skip · ↑ previous · Backspace or ⌘Z undo · Esc saves and exits |
 
 ## Earlier screenshots

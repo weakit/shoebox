@@ -14,9 +14,36 @@ pub fn render_image(img: &Rgb8) -> Arc<RenderImage> {
     rgba_bgra_image(img.w as u32, img.h as u32, img.to_bgra())
 }
 
+pub type Histogram = [[u32; 256]; 4];
+
+/// Count RGB and luma bins from an already-decoded GPUI thumbnail (BGRA).
+pub fn thumbnail_histogram(image: &RenderImage) -> Histogram {
+    let mut histogram = [[0; 256]; 4];
+    for pixel in image.as_bytes(0).unwrap_or_default().chunks_exact(4) {
+        let (r, g, b) = (pixel[2] as usize, pixel[1] as usize, pixel[0] as usize);
+        histogram[0][r] += 1;
+        histogram[1][g] += 1;
+        histogram[2][b] += 1;
+        histogram[3][(299 * r + 587 * g + 114 * b) / 1000] += 1;
+    }
+    histogram
+}
+
 fn rgba_bgra_image(w: u32, h: u32, bgra: Vec<u8>) -> Arc<RenderImage> {
     let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(w, h, bgra).expect("buffer size");
     Arc::new(RenderImage::new([image::Frame::new(buf)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{render_image, thumbnail_histogram};
+    use shoebox_index::Rgb8;
+
+    #[test]
+    fn histogram_reads_bgra_in_rgb_order() {
+        let rgb = Rgb8::new(2, 1, vec![255, 0, 0, 0, 0, 255]);
+        assert_eq!(thumbnail_histogram(&render_image(&rgb)), rgb.histogram());
+    }
 }
 
 /// Thumbhash -> small blurred RenderImage.

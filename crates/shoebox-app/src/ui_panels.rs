@@ -13,32 +13,34 @@ impl ShoeboxApp {
 
     pub fn render_inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = div().id("inspector").flex().flex_col().gap_3().p_3().size_full().overflow_y_scroll();
+        if let Some(id) = self.peek.filter(|id| {
+            self.mode == Mode::Browse && self.menu.is_none() && self.prompt.is_none() && self.index_of.contains_key(id)
+        }) {
+            let preview = self.thumbs.get(id).or_else(|| {
+                let hash = self.index_of.get(&id).and_then(|&i| self.items.get(i))?.thumbhash.as_deref();
+                self.thumbs.placeholder(id, hash)
+            });
+            self.pump_thumbs(cx);
+            return card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden()
+                .child(body.child(section("Hover preview", div().p_2().h(px(220.)).bg(c::sunken())
+                    .when_some(preview, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Contain))))));
+        }
         let sel = self.selection.len();
-        let Some(d) = self.detail.clone() else {
+        let Some(d) = self.detail.as_ref().filter(|d| Some(d.id) == self.cursor_id()).cloned() else {
             return card()
                 .w(px(INSPECTOR_W))
                 .flex_none()
                 .h_full()
                 .mb_1()
-                .child(body.child(
-                    div().p_4().text_color(c::muted()).text_center().child("Select a photo to see its details. Double-click or press Space to view it large."),
-                ));
+                .overflow_hidden()
+                .child(body.child(self.render_inspector_context()));
         };
         let ids = self.selected_ids();
 
-        // Big thumbnail with palette.
-        if let Some(t) = self.thumbs.get(d.id) {
-            body = body.child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(px(200.))
-                    .rounded(px(R_MD))
-                    .overflow_hidden()
-                    .bg(c::sunken())
-                    .child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain)),
-            );
-        }
+        let histogram = self.inspector_histogram_for(d.id, cx);
+        body = body.child(section("Histogram", histogram.unwrap_or_else(|| {
+            div().p_3().text_color(c::muted()).child("No image data yet")
+        })));
         if sel > 1 {
             body = body.child(div().text_color(c::accent()).font_weight(FontWeight::MEDIUM).child(format!("{sel} photos selected: actions apply to all")));
         }
@@ -200,6 +202,49 @@ impl ShoeboxApp {
         card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden().child(body)
     }
 
+    fn render_inspector_context(&self) -> Div {
+        let folder = self.selected_folder.as_ref().or_else(|| match &self.view {
+            View::Folder(folder) => Some(folder),
+            _ => None,
+        });
+        if let Some(folder) = folder {
+            if let Some(source) = self.sources.iter().find(|source| source.id == folder.source_id) {
+                let node = self.folders.iter().find(|tree| tree.source_id == source.id)
+                    .and_then(|tree| tree.get(&folder.dir));
+                let path = std::path::Path::new(&source.root_path).join(&folder.dir);
+                return section("Folder", div().p_3().flex().flex_col().gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD)
+                        .child(if folder.dir.is_empty() { source.name.clone() } else { folder.name().to_owned() }))
+                    .child(div().text_size(px(11.)).truncate().text_color(c::muted()).child(path.display().to_string()))
+                    .child(div().flex().items_center().gap_2()
+                        .child(status_dot(if self.online.contains(&source.id) { c::green() } else { c::faint() }))
+                        .child(if self.online.contains(&source.id) { "Available on this device" } else { "Source offline" }))
+                    .when_some(node, |d, node| d.child(div().flex().flex_wrap().gap_2()
+                        .child(stat("Direct photos", node.direct.to_string()))
+                        .child(stat("Including subfolders", node.total.to_string()))
+                        .child(stat("Subfolders", node.children.len().to_string())))));
+            }
+        }
+        if let View::Collection(id) = self.view {
+            if let Some(collection) = self.collections.iter().find(|collection| collection.id == id) {
+                let includes = self.collection_links.iter().filter(|link| link.collection_id == id).count();
+                let count = if collection.kind == CollectionKind::Smart { self.items.len() } else { collection.count as usize };
+                return section("Collection", div().p_3().flex().flex_col().gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(collection.name.clone()))
+                    .when(!collection.description.is_empty(), |d| d.child(collection.description.clone()))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(stat("Photos", count.to_string()))
+                        .child(stat("Linked folders or collections", includes.to_string())))
+                    .when_some(collection.drive_link.clone(), |d, link| {
+                        d.child(div().truncate().text_size(px(11.)).text_color(c::muted()).child(link))
+                    }));
+            }
+        }
+        section("Library", div().p_3().flex().flex_col().gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.view_title()))
+            .child(stat("Photos in this view", self.items.len().to_string())))
+    }
+
     fn filter_link(&self, id: &'static str, text: String, f: Option<Filter>, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id(id)
@@ -230,43 +275,6 @@ impl ShoeboxApp {
         self.thumbs.placeholder(id, hash.as_deref()).map(|p| (p, false))
     }
 
-    pub fn render_peek(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((id, origin)) = self.peek else { return div().into_any_element() };
-        let image = self.peek_image(id).or_else(|| self.stage_image(id).map(|(image, _)| image));
-        div().id("photo-peek").absolute().inset_0().occlude().cursor_pointer()
-            .flex().flex_col().items_center().justify_center().gap_3()
-            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                let dx = f32::from(ev.position.x - origin.x);
-                let dy = f32::from(ev.position.y - origin.y);
-                if dx * dx + dy * dy > 36. {
-                    this.peek = None;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.commit_peek(id, 0., cx)))
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let dy = f32::from(ev.delta.pixel_delta(px(40.)).y);
-                if dy != 0. {
-                    this.commit_peek(id, dy.abs(), cx);
-                }
-                cx.stop_propagation();
-            }))
-            .on_pinch(cx.listener(move |this, ev: &PinchEvent, _, cx| {
-                if ev.delta > 0. {
-                    this.commit_peek(id, ev.delta.ln_1p() / 0.003, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(div().w(relative(0.88)).h(relative(0.82)).when_some(image, |d, image| {
-                d.child(img(image).size_full().object_fit(ObjectFit::Contain))
-            }))
-            .child(div().text_color(c::text2()).child("Click or scroll to open · Move to dismiss"))
-            .with_animation(("peek", id as u64), Animation::new(std::time::Duration::from_millis(150)), |d, t| {
-                d.bg(with_alpha(c::sunken(), 0.96 * t)).opacity(0.65 + 0.35 * t)
-            })
-            .into_any_element()
-    }
-
     fn render_stage(&mut self, id: Option<AssetId>, cx: &mut Context<Self>) -> Div {
         let (zoom, pan) = if self.mode == Mode::Viewer {
             (self.viewer_zoom, self.viewer_pan)
@@ -290,9 +298,35 @@ impl ShoeboxApp {
         stage
     }
 
-    fn render_histogram(&self) -> Option<Div> {
-        let v = self.viewer.as_ref()?;
-        let hist: &[[u32; 256]; 4] = &v.histogram;
+    fn inspector_histogram_for(&mut self, id: AssetId, cx: &mut Context<Self>) -> Option<Div> {
+        if let Some(viewer) = self.viewer.as_ref().filter(|viewer| viewer.id == id) {
+            return Some(Self::render_histogram(&viewer.histogram));
+        }
+        let thumb = self.thumbs.get(id);
+        self.pump_thumbs(cx);
+        let thumb = thumb?;
+        if let Some((_, hist)) = self.inspector_histogram.as_ref().filter(|(image, _)| *image == thumb.id) {
+            return Some(Self::render_histogram(hist));
+        }
+        if self.histogram_pending.is_none() {
+            let image = thumb.id;
+            self.histogram_pending = Some(image);
+            let task = cx.background_executor().spawn(async move {
+                Box::new(crate::images::thumbnail_histogram(&thumb))
+            });
+            cx.spawn(async move |this, cx| {
+                let hist = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.histogram_pending = None;
+                    this.inspector_histogram = Some((image, hist));
+                    cx.notify();
+                });
+            }).detach();
+        }
+        Some(div().p_3().text_color(c::muted()).child("Calculating histogram…"))
+    }
+
+    fn render_histogram(hist: &crate::images::Histogram) -> Div {
         let max = hist.iter().take(3).flat_map(|h| h[2..254].iter()).copied().max().unwrap_or(1).max(1) as f32;
         let mut bars = div().flex().items_end().h(px(64.)).w(px(256.)).gap_0();
         for i in (0..256).step_by(2) {
@@ -314,8 +348,7 @@ impl ShoeboxApp {
         let total: u32 = hist[3].iter().sum::<u32>().max(1);
         let clip_lo = hist[3][..3].iter().sum::<u32>() as f32 / total as f32 * 100.;
         let clip_hi = hist[3][253..].iter().sum::<u32>() as f32 / total as f32 * 100.;
-        Some(
-            div()
+        div()
                 .p_2()
                 .rounded(px(R_MD))
                 .bg(c::scrim())
@@ -331,8 +364,7 @@ impl ShoeboxApp {
                         .text_color(if clip_lo > 2. { c::accent_text() } else { c::muted() })
                         .child(format!("shadows clipped {clip_lo:.1}%"))
                         .child(div().text_color(if clip_hi > 2. { c::red() } else { c::muted() }).child(format!("highlights {clip_hi:.1}%"))),
-                ),
-        )
+                )
     }
 
     fn exif_line(d: &AssetDetail) -> String {
@@ -467,16 +499,8 @@ impl ShoeboxApp {
                     .when_some(d.clone(), |b, d| {
                         b.child(div().text_color(c::star()).child("★".repeat(d.rating as usize)))
                     })
-                    .child(chip("hist", "Histogram", self.viewer_hist).on_click(cx.listener(|this, _, _, cx| {
-                        this.viewer_hist = !this.viewer_hist;
-                        cx.notify();
-                    }))),
             )
-            .child(
-                stage.px_4().when_some(self.render_histogram().filter(|_| self.viewer_hist), |s, h| {
-                    s.child(div().absolute().bottom(px(12.)).right(px(28.)).child(h))
-                }),
-            )
+            .child(stage.px_4())
             .child(div().py_3().child(strip))
             .child(
                 div()

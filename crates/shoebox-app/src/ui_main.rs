@@ -41,9 +41,6 @@ impl Render for ShoeboxApp {
                     .pr_3()
                     .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden()
                         .child(self.render_center(window, cx))
-                        .when(self.peek.is_some() && self.mode == Mode::Browse && self.menu.is_none(), |d| {
-                            d.child(self.render_peek(cx))
-                        })
                         .when(self.mode == Mode::Viewer, |d| d.child(self.render_viewer(window, cx))))
                     .when((self.show_inspector || self.mode == Mode::Viewer) && self.view != View::Desktop, |d| {
                         d.child(self.render_inspector(cx))
@@ -862,14 +859,14 @@ impl ShoeboxApp {
             .when(selected, |d| d.shadow(lens_shadow()))
             .hover(|d| d.border_color(c::border_strong()))
             .on_hover(cx.listener(move |this, active: &bool, window, cx| {
-                if *active && this.mode == Mode::Browse && this.peek.is_none() && this.menu.is_none() && this.prompt.is_none() {
+                if *active && this.mode == Mode::Browse && this.show_inspector && this.menu.is_none() && this.prompt.is_none() {
                     this.hover_photo = Some(id);
+                    this.peek = None;
                     this.hover_timer = Some(cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(std::time::Duration::from_millis(650)).await;
-                        let _ = this.update_in(cx, |this, window, cx| {
+                        let _ = this.update_in(cx, |this, _, cx| {
                             if this.hover_photo == Some(id) && this.mode == Mode::Browse && this.menu.is_none() && this.prompt.is_none() {
-                                this.peek = Some((id, window.mouse_position()));
-                                this.fetch_viewer(id, false, cx);
+                                this.peek = Some(id);
                                 cx.notify();
                             }
                         });
@@ -878,6 +875,9 @@ impl ShoeboxApp {
                 } else if !*active && this.hover_photo == Some(id) {
                     this.hover_photo = None;
                     this.hover_timer = None;
+                    if this.peek == Some(id) {
+                        this.peek = None;
+                    }
                     cx.notify();
                 }
             }))
@@ -890,7 +890,8 @@ impl ShoeboxApp {
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                this.click_item(ix, ev.modifiers(), ev.click_count(), cx)
+                let count = if this.peek == Some(id) && ev.modifiers() == Modifiers::default() { 2 } else { ev.click_count() };
+                this.click_item(ix, ev.modifiers(), count, cx)
             }));
 
         let photo = |image: std::sync::Arc<RenderImage>, fit| {
