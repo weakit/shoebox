@@ -120,6 +120,38 @@ pub fn accent_gradient() -> Background {
     linear_gradient(180., linear_color_stop(rgb(0x2c6dfc), 0.), linear_color_stop(c::accent(), 1.))
 }
 
+/// A stack of prints peeking out of a shoebox, drawn with GPUI primitives.
+pub fn shoebox_mark(size: f32) -> Div {
+    let u = size / 40.;
+    let gradient = |angle, from, to| {
+        linear_gradient(angle, linear_color_stop(rgb(from), 0.), linear_color_stop(rgb(to), 1.))
+    };
+    let print = |x: f32, y: f32, color: u32| {
+        div().absolute().left(px(x * u)).top(px(y * u))
+            .w(px(16. * u)).h(px(15. * u)).rounded(px(3. * u))
+            .bg(rgb(color)).border_1().border_color(rgba(0xffffff66))
+    };
+    div().relative().flex_none().size(px(size)).rounded(px(13. * u))
+        .bg(gradient(135., 0x7473f5, 0x3548ae))
+        .border_1().border_color(rgba(0xffffff33))
+        .child(print(7., 9., 0xffc582))
+        .child(print(16., 6., 0x83eed9))
+        .child(div().absolute().left(px(25. * u)).top(px(9. * u))
+            .size(px(4. * u)).rounded_full().bg(rgb(0xffffed)))
+        .child(div().absolute().left(px(6. * u)).right(px(6. * u)).bottom(px(6. * u))
+            .h(px(15. * u)).rounded(px(5. * u))
+            .bg(gradient(180., 0xffa8ca, 0xe978ad))
+            .border_1().border_color(rgba(0xffffff55))
+            .child(div().absolute().top(px(5. * u)).left(px(8. * u)).right(px(8. * u))
+                .h(px(3. * u)).rounded_full().bg(rgb(0x8e3768))))
+}
+
+/// A quick lift, overshoot, and settle. Only used for short, one-shot feedback.
+pub fn settle(t: f32) -> f32 {
+    let x = t - 1.;
+    1. + x * x * (2.4 * x + 1.4)
+}
+
 fn sh(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
     BoxShadow {
         color: hsla(0., 0., 0., alpha),

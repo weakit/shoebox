@@ -532,7 +532,7 @@ impl ShoeboxApp {
                     ),
             )
             .child(
-                stage.px_6().when_some(flash, |s, (colour, text, _)| {
+                stage.px_6().when_some(flash, |s, (colour, text, started)| {
                     s.child(
                         div().absolute().inset_0().flex().items_center().justify_center().child(
                             div()
@@ -544,7 +544,12 @@ impl ShoeboxApp {
                                 .text_size(px(22.))
                                 .font_weight(FontWeight::BOLD)
                                 .shadow(soft_shadow())
-                                .child(text),
+                                .child(text)
+                                .with_animation(
+                                    SharedString::from(format!("spree-feedback-{started:?}")),
+                                    Animation::new(std::time::Duration::from_millis(260)).with_easing(settle),
+                                    |badge, t| badge.relative().top(px(14. * (1. - t))),
+                                ),
                         ),
                     )
                 })

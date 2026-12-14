@@ -403,8 +403,9 @@ impl ShoeboxApp {
                 changed = true;
             }
         }
-        if let Some(s) = &self.spree {
+        if let Some(s) = &mut self.spree {
             if s.flash.as_ref().is_some_and(|f| f.2.elapsed() > Duration::from_millis(450)) {
+                s.flash = None;
                 changed = true;
             }
         }

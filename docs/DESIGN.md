@@ -37,6 +37,7 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   - Collections
   - People & things
   - Sources, with online dots
+  - A pinned device card with connection status and a scalloped accent.
 - **Top bar:**
   - view title and count
   - search
@@ -47,6 +48,14 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
+
+## Brand and motion
+
+The Shoebox mark is a stack of mint and peach prints in a pink box. It uses
+native GPUI shapes in the sidebar and first-run card; no emoji font or image
+asset is required. The welcome mark lands with a small overshoot. Spree
+feedback bounces once per decision or undo. Neither animation loops, and
+photo tiles stay still while scrolling.
 
 ## Keyboard
 

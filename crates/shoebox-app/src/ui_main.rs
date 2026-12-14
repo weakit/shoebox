@@ -87,7 +87,7 @@ impl ShoeboxApp {
             .gap_2()
             .h(px(30.))
             .px_2()
-            .rounded(px(R_MD))
+            .rounded(px(R_LG))
             .border_1()
             .cursor_pointer()
             .text_size(px(13.))
@@ -105,13 +105,15 @@ impl ShoeboxApp {
             })
             .child(
                 div()
-                    .size(px(20.))
+                    .size(px(22.))
                     .flex_none()
+                    .rounded(px(R_MD))
+                    .bg(if active { c::accent_muted() } else { c::tint_subtle() })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(12.))
-                    .text_color(if active { c::accent_text() } else { c::subtle_text() })
+                    .text_color(if active { c::accent_strong() } else { c::text3() })
                     .child(icon),
             )
             .child(div().flex_1().min_w_0().truncate().child(name.into()))
@@ -394,33 +396,30 @@ impl ShoeboxApp {
                     .gap_2p5()
                     .h(px(TOPBAR_H))
                     .px_4()
-                    .child(
-                        div()
-                            .size(px(30.))
-                            .rounded(px(R_MD + 1.))
-                            .bg(accent_gradient())
-                            .border_1()
-                            .border_color(c::border_tint())
-                            .shadow(vec![
-                                BoxShadow { color: hsla(0., 0., 1., 0.18), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
-                                BoxShadow { color: with_alpha(c::accent_vivid(), 0.35).into(), offset: point(px(0.), px(2.)), blur_radius: px(10.), spread_radius: px(0.), inset: false },
-                            ])
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(rgb(0xffffff))
-                            .font_weight(FontWeight::BOLD)
-                            .child("◫"),
-                    )
+                    .child(shoebox_mark(36.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(c::text()).child("Shoebox"))
-                            .child(div().text_size(px(11.)).text_color(c::subtle_text()).child(self.paths.device_name.clone())),
+                            .child(div().text_size(px(11.)).text_color(c::muted()).child("Your photo library")),
                     ),
             )
             .child(list)
+            .child(
+                div().flex_none().mx_3().mb_3().child(
+                    card().relative().overflow_hidden().px_3().py_2().flex().items_center().gap_2()
+                        .child(div().absolute().size(px(46.)).rounded_full().right(px(-6.)).bottom(px(-27.)).bg(rgb(0x47416b)))
+                        .child(div().absolute().size(px(42.)).rounded_full().right(px(20.)).bottom(px(-31.)).bg(rgb(0x354b66)))
+                        .child(status_dot(if self.online.is_empty() { c::muted() } else { c::green() }))
+                        .child(
+                            div().flex().flex_col().min_w_0()
+                                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(self.paths.device_name.clone()))
+                                .child(div().text_size(px(11.)).text_color(c::muted())
+                                    .child(format!("{} sources connected", self.online.len()))),
+                        ),
+                ),
+            )
     }
 
     // ------------------------------------------------------------ top bar
@@ -765,7 +764,14 @@ impl ShoeboxApp {
                 .gap_3()
                 .rounded(px(R_XL))
                 .shadow(soft_shadow())
-                .child(
+                .when(first_run, |d| d.child(
+                    shoebox_mark(64.).with_animation(
+                        "welcome-mark",
+                        Animation::new(std::time::Duration::from_millis(360)).with_easing(settle),
+                        |mark, t| mark.top(px(12. * (1. - t))),
+                    ),
+                ))
+                .when(!first_run, |d| d.child(
                     div()
                         .size(px(56.))
                         .rounded(px(R_LG))
@@ -777,8 +783,8 @@ impl ShoeboxApp {
                         .border_color(c::accent_border())
                         .text_color(c::accent_text())
                         .text_size(px(26.))
-                        .child(if first_run { "◫" } else { "∅" }),
-                )
+                        .child("∅"),
+                ))
                 .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(if first_run {
                     "Welcome to Shoebox"
                 } else {
