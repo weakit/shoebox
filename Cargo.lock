@@ -4626,6 +4626,7 @@ dependencies = [
  "thumbhash",
  "trash",
  "walkdir",
+ "zune-core",
  "zune-jpeg",
 ]
 

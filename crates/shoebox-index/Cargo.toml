@@ -1,0 +1,30 @@
+[package]
+name = "shoebox-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shoebox background indexer: scanning, metadata, decoding, thumbnails, analysis"
+
+[dependencies]
+shoebox-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+walkdir = "2"
+blake3 = "1"
+kamadak-exif = "0.6"
+jpeg-decoder = "0.3"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+jpeg-encoder = "0.7"
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "webp", "bmp", "gif"] }
+thumbhash = "0.1"
+rawler = "0.8"
+thread-priority = "3"
+trash = "5"
+num_cpus = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -11,7 +11,6 @@ license = "MIT"
 shoebox-core = { path = "crates/shoebox-core" }
 shoebox-index = { path = "crates/shoebox-index" }
 anyhow = "1"
-thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
