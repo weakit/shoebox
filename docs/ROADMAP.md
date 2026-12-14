@@ -1,0 +1,172 @@
+# Shoebox roadmap
+
+The single source of truth for what is planned and what is done. Tick boxes in
+the same commit as the work. Decisions and their reasons live in
+[DECISIONS.md](DECISIONS.md).
+
+Legend: `[x]` done and tested · `[~]` partly done (see note) · `[ ]` not started
+
+## Product goals
+
+A photo indexer and organiser for a working photographer whose daily machine is
+a weak Windows laptop. It must also run on macOS and Linux.
+
+- **Photos stay where they are**, on a camera card, a drive or a copied folder.
+  Shoebox indexes them; it never imports or moves them unless asked.
+- **The UI never blocks.** All indexing and decoding run on background threads.
+- **Fast on bad hardware:** quick scans, instant thumbnails and quick high-res viewing.
+- **Organisation that fits how she works:** shoots → sections, people and things,
+  collections, and swipe-style sorting *sprees*.
+- **Easy and visual,** but a workhorse: keyboard-first culling, filtering and sorting.
+- **One app binary plus a local catalog** that syncs to the cloud and knows which
+  device it is on.
+
+---
+
+## M0 · Setup
+
+- [x] Rust toolchain (Homebrew `rustup`, stable 1.100)
+- [x] Cargo workspace: `shoebox-core`, `shoebox-index`, `shoebox-app`
+- [x] GPUI window builds on macOS (`runtime_shaders`, `font-kit`)
+- [x] Docs: roadmap, architecture, design, decisions, CLAUDE.md
+- [~] CI for macOS, Windows and Linux that uploads the Windows `.exe`. The workflow
+  is written (`.github/workflows/ci.yml`) but has **not run yet**: the repo has no
+  GitHub remote.
+
+## M1 · Core loop (current)
+
+### Sources and devices
+- [x] Add a folder or card with a native folder picker. On the command line: `--add-source`.
+- [x] Per-device sources. A random `device-id` is stored next to the catalog.
+- [x] Online / offline detection: the root folder exists or it doesn't. Polled every 3 s.
+- [x] Offline photos keep their metadata and placeholders. The viewer says "original is offline".
+- [x] Relink a source ("Locate folder…") for a moved folder or a new drive letter.
+- [x] Remove a source. The catalog forgets it; nothing on disk is touched.
+- [x] Rescan on demand and at startup. Missing files are pruned.
+- [ ] Watch folders for changes (`notify`).
+- [ ] Automatic volume identity, so a card is recognised when it reappears under
+  another drive letter without a manual relink.
+
+### Indexing (background, low-priority threads)
+- [x] Stat-only scan in batched transactions. 400 files are found in about 5 ms.
+- [x] Metadata pass that reads only the head and tail of each file: blake3
+  content hash, EXIF (kamadak-exif, with a rawler fallback for CR3), and RAW+JPEG
+  pairing keys.
+- [x] Duplicate copies with the same content hash merge into one asset with several files.
+- [x] Thumbnails: JPEG DCT-scaled decode, RAW via the largest embedded preview,
+  PNG/TIFF/WebP via `image`.
+- [x] **Thumbhash** for every asset, stored in the catalog and synced.
+- [x] Analysis: Lab k-means palette, dominant hue, 64-bit dHash and Laplacian sharpness.
+- [x] On-screen photos are processed first. The scheduler can be paused, and failed files can be retried.
+- [x] `thumbs.db` cache: 384 px grid thumbs, plus lazy 2048 px previews with byte-budget eviction.
+- [~] RAW support is tested only with synthetic files that embed JPEGs.
+  **Test with real CR3/NEF/ARW files from her camera.**
+- [ ] HEIC/HEIF decoding (iPhone photos). These files currently fail with a clear message.
+
+Benchmark (`shoebox --bench-index`, 400 × 6 MP JPEGs, M-series Mac, release build):
+
+| Workers | Metadata done | Thumbnails done | Throughput |
+|---|---|---|---|
+| 4 | 1.5 s | 3.6 s | 111 photos/s |
+| 1 | 1.6 s | 10.6 s | 38 photos/s |
+
+The cache uses about 4.5 KB per photo, but synthetic images compress unusually
+well; expect 20–30 KB for real photos.
+
+### Browsing
+- [x] Virtualized grid. Cells stretch to fill the row. Zoom with `-` / `+`.
+- [x] Thumbhash placeholders, then real thumbnails from a byte-budgeted LRU. GPU textures are released on eviction.
+- [x] Badges: rating, pick/reject, colour label, RAW or RAW+J.
+- [x] Click, shift-click and cmd-click selection. Arrow-key navigation, Select all.
+- [x] Inspector: preview, palette (click it to filter by that colour), rating,
+  labels, flags, EXIF stats, shoots, tags, collections, and files (click to reveal in the file browser).
+- [x] Full-screen viewer:
+  - shows the thumb instantly, then the full image;
+  - prefetches neighbours;
+  - filmstrip and EXIF line;
+  - RGB and luma histogram with clipping percentages.
+- [x] RAW+JPEG: the grid shows the RAW, and the viewer decodes the JPEG sibling because it is faster.
+- [ ] 100 % zoom and pan in the viewer.
+- [ ] Side-by-side compare mode (2-up).
+- [ ] Clipping overlay drawn on the image itself.
+
+### Culling, filtering and sorting
+- [x] Ratings 0–5, Pick / Reject / Unflag, colour labels, with keyboard shortcuts.
+- [x] Filter chips:
+  - rating and flag
+  - file type
+  - ISO, aperture, focal length and shutter ranges
+  - camera and lens
+  - colour hue and monochrome
+  - near-duplicates
+  - "available on this computer"
+- [x] Free-text search over:
+  - file path, camera and lens
+  - shoot, client and section names
+  - people and things
+  - collection names
+- [x] Sort by capture time, date added, file name, rating, sharpness, colour or size,
+  in either direction.
+- [ ] Date-range picker in the UI. The core already supports date ranges.
+- [ ] "Save filters as a smart collection" button. The core supports smart collections.
+- [ ] Full-text search index (FTS5) for very large libraries.
+
+### Organisation
+- [x] Shoots: create from a selection, rename, delete. Sections inside a shoot.
+- [x] Move photos into a section, which also adds them to the shoot.
+- [x] Suggested shoots, made by clustering capture-time gaps (default 3 h), each with a "Make shoot" button.
+- [x] People and things: person, animal, object, place or custom. Tag, untag and filter.
+- [x] Collections: manual, ephemeral (spree buckets) and smart (core only).
+  An ephemeral collection can be kept as a permanent one.
+- [x] Move to the OS trash after a confirmation. RAW+JPEG siblings and duplicate copies are included.
+- [ ] Drag and drop photos onto shoots and collections in the sidebar.
+- [ ] Shoot client and notes editor. The fields exist in the catalog.
+
+### Sprees
+- [x] Create a spree from the current view, a selection, a shoot or a collection.
+- [x] Bucket presets: swipe (Nope / Keep), three-way, and client delivery.
+- [x] Each bucket is backed by an ephemeral collection that fills live.
+- [x] Keys: arrows or number keys to sort, ↓ to skip, ↑ to go back, Backspace or ⌘Z to undo.
+- [x] Changing your mind moves the photo between buckets.
+- [x] Save and exit at any time. Resuming lands on the next undecided photo.
+- [x] Complete or reopen a spree. Deleting a spree keeps the collections you chose to keep.
+- [ ] Custom bucket editor: names, keys and colours.
+- [ ] Trackpad swipe and drag gestures.
+
+## M2 · Develop and file operations
+- [ ] Non-destructive basics: exposure, contrast, highlights/shadows, white balance,
+  saturation, crop and rotate. Stored in `edits`, previewed on the 2048 px preview.
+- [ ] Export of the edited result as JPEG, at a chosen size and quality.
+- [ ] Compression:
+  - lossless (`oxipng`, JPEG re-optimise);
+  - lossy (`mozjpeg`, WebP, AVIF);
+  - shows the size before and after.
+- [ ] Archive a collection: move it to an archive folder or zip it.
+- [ ] Move and reorganise originals on disk, for example into shoot folders.
+- [ ] Duplicate review screen to keep the best copy (uses the dHash buckets).
+
+## M3 · Google Drive
+- [ ] OAuth desktop flow (loopback + PKCE). Token kept in the OS keychain (`keyring`).
+- [ ] Upload a collection to a Drive folder, with resumable uploads and progress.
+- [ ] Set "anyone with the link". Store the link on the collection
+  (`collections.drive_link`; the "Copy Drive link" menu item is already wired up).
+
+## M4 · Smart features (optional download, off by default)
+- [ ] ONNX Runtime (`ort`, DirectML on Windows), running in a low-priority thread that can be paused.
+- [ ] MobileCLIP/SigLIP image and text embeddings, used for text search and "find similar".
+- [ ] Face detection and embeddings. Faces are clustered into "People" things she can name.
+
+## M5 · Cloud sync
+- [ ] Push and pull a change log to the Google Drive `appDataFolder`. Every synced
+  row already carries `hlc`, `origin_device` and `deleted`.
+- [ ] Last-writer-wins per row by hybrid logical clock. Thumbnails are never synced;
+  thumbhashes are.
+- [ ] A device list in the UI showing which photos are reachable from here.
+
+## Known gaps and risks
+- **Windows has not been built or run yet.** GPUI 0.3 supports Windows (DirectX),
+  but the first real test must happen on her laptop. CI will produce the `.exe`.
+- The text fields (search, prompts) are minimal: no cursor movement, selection or IME.
+- On macOS, `runtime_shaders` adds a little startup time.
+- **Thumbnail decoding uses the stored 384 px JPEG.** Very large grid cells on a
+  high-DPI screen upscale it slightly.

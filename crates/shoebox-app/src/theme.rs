@@ -23,7 +23,6 @@ pub mod c {
     pub fn accent_soft() -> Rgba { rgba(0x7c6cff2e) }
     pub fn green() -> Rgba { rgb(0x4ade80) }
     pub fn red() -> Rgba { rgb(0xff5c6c) }
-    pub fn yellow() -> Rgba { rgb(0xffc94d) }
     pub fn star() -> Rgba { rgb(0xffd166) }
     pub fn scrim() -> Rgba { rgba(0x05060acc) }
 }
@@ -31,7 +30,6 @@ pub mod c {
 pub const R_SM: f32 = 8.;
 pub const R_MD: f32 = 12.;
 pub const R_LG: f32 = 18.;
-pub const R_XL: f32 = 24.;
 pub const PILL: f32 = 999.;
 
 pub const SIDEBAR_W: f32 = 248.;

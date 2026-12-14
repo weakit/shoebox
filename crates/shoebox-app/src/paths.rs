@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 pub struct Paths {
+    #[allow(dead_code)] // shown in settings later
     pub data_dir: PathBuf,
     pub catalog: PathBuf,
     pub thumbs: PathBuf,
