@@ -53,20 +53,75 @@ impl Render for ShoeboxApp {
             .size_full()
             .relative()
             .flex()
+            .flex_col()
             .bg(c::canvas())
             .font_family(FONT)
             .text_color(c::text())
             .text_size(px(13.))
-            .child(self.render_sidebar(cx))
-            .child(main)
-            .when(self.mode == Mode::Viewer, |d| d.child(self.render_viewer(window, cx)))
-            .when(matches!(self.mode, Mode::Spree(_)), |d| d.child(self.render_spree(window, cx)))
-            .when_some(self.menu.as_ref().map(|m| (m.kind.clone(), m.pos)), |d, (kind, pos)| {
-                d.child(self.render_menu(kind, pos, cx))
+            .when(cfg!(any(target_os = "macos", windows)), |d| {
+                d.child(render_titlebar(window))
             })
-            .when(self.prompt.is_some(), |d| d.child(self.render_prompt(cx)))
-            .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, msg| d.child(render_toast(msg)))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_sidebar(cx))
+                    .child(main)
+                    .when(self.mode == Mode::Viewer, |d| d.child(self.render_viewer(window, cx)))
+                    .when(matches!(self.mode, Mode::Spree(_)), |d| d.child(self.render_spree(window, cx)))
+                    .when_some(self.menu.as_ref().map(|m| (m.kind.clone(), m.pos)), |d, (kind, pos)| {
+                        d.child(self.render_menu(kind, pos, cx))
+                    })
+                    .when(self.prompt.is_some(), |d| d.child(self.render_prompt(cx)))
+                    .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, msg| d.child(render_toast(msg))),
+            )
     }
+}
+
+/// App-drawn chrome with native window gestures and controls.
+fn render_titlebar(_window: &Window) -> Div {
+    let drag = div()
+        .id("titlebar-drag")
+        .flex()
+        .flex_1()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(c::text2())
+        .child("Shoebox");
+    #[cfg(target_os = "macos")]
+    let drag = drag.pr(px(82.)).on_mouse_down(MouseButton::Left, |event, window, _| {
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        } else {
+            window.start_window_move();
+        }
+    });
+    #[cfg(windows)]
+    let drag = drag.window_control_area(WindowControlArea::Drag);
+
+    let bar = div().flex().flex_none().h(px(38.)).items_center()
+        .bg(c::overlay()).border_b_1().border_color(c::border());
+    #[cfg(target_os = "macos")]
+    let bar = bar.child(div().w(px(82.)).flex_none());
+    let bar = bar.child(drag);
+    #[cfg(windows)]
+    let bar = {
+        let control = |id: &'static str, glyph: &'static str, area, hover| {
+            div().id(id).window_control_area(area)
+                .w(px(46.)).h_full().flex().items_center().justify_center()
+                .text_color(c::text2()).hover(move |s| s.bg(hover).text_color(white()))
+                .child(glyph)
+        };
+        bar.child(control("window-minimize", "—", WindowControlArea::Min, c::tint()))
+            .child(control("window-maximize", if _window.is_maximized() { "❐" } else { "□" }, WindowControlArea::Max, c::tint()))
+            .child(control("window-close", "×", WindowControlArea::Close, c::red()))
+    };
+    bar
 }
 
 impl ShoeboxApp {

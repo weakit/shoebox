@@ -58,7 +58,16 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("Shoebox".into()), ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Shoebox".into()),
+                    appears_transparent: cfg!(any(target_os = "macos", windows)),
+                    traffic_light_position: if cfg!(target_os = "macos") {
+                        Some(point(px(14.), px(12.)))
+                    } else {
+                        None
+                    },
+                }),
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
                 window_min_size: Some(size(px(900.), px(600.))),
                 ..Default::default()
             },

@@ -30,6 +30,10 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
 - **label:** a 10.5 px uppercase muted section header.
 
 ## Layout
+- **Window chrome:** a Shoebox-drawn title bar on macOS and Windows. macOS
+  keeps its native traffic lights and system double-click preference; Windows
+  uses native hit targets for dragging, minimizing, maximizing and closing.
+  Linux keeps system decorations. Viewer and spree overlays begin below the bar.
 - **Left sidebar (256 px):**
   - Library (All, Not in a shoot, Picks, Rejects, Duplicates, Suggested shoots)
   - Shoots, with their sections
