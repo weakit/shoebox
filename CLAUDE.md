@@ -13,7 +13,8 @@ Shoebox is a GPUI photo indexer and organiser. Start with:
   queries over many rows and file operations go to `cx.background_executor()` or the indexer.
 
 ## Toolchain
-Rust comes from Homebrew's keg-only `rustup`:
+Rust comes from Homebrew's keg-only `rustup`. Its PATH entry is in `~/.zprofile` and
+`~/.profile`. Non-login shells may still need:
 
 ```sh
 export PATH=/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH
