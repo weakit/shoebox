@@ -3,12 +3,25 @@ name = "shoebox-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Shoebox: a fast photo indexer and organiser"
 
 [[bin]]
 name = "shoebox"
 path = "src/main.rs"
 
 [dependencies]
+shoebox-core.workspace = true
+shoebox-index.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+log.workspace = true
+env_logger.workspace = true
+uuid.workspace = true
 gpui = "0.3"
 # runtime_shaders: compile Metal shaders at startup so macOS builds need no Metal toolchain.
 gpui_platform = { version = "0.3", features = ["runtime_shaders"] }
+# Same major as gpui's own image dependency; used to build RenderImage frames.
+image = { version = "0.25", default-features = false }
+parking_lot.workspace = true
+directories = "6"
+

@@ -1,0 +1,934 @@
+//! Inspector, full-screen viewer, spree mode, popover menus and the text prompt.
+
+use crate::app::*;
+use crate::app::{Menu, View};
+use crate::theme::{self, c, *};
+use crate::ui_main::progress_bar;
+use gpui::{prelude::*, *};
+use shoebox_core::*;
+use std::sync::Arc;
+
+impl ShoeboxApp {
+    // ------------------------------------------------------------ inspector
+
+    pub fn render_inspector(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = div().id("inspector").flex().flex_col().gap_3().p_3().size_full().overflow_y_scroll();
+        let sel = self.selection.len();
+        let Some(d) = self.detail.clone() else {
+            return card()
+                .w(px(INSPECTOR_W))
+                .flex_none()
+                .h_full()
+                .mb_1()
+                .child(body.child(
+                    div().p_4().text_color(c::muted()).text_center().child("Select a photo to see its details. Double-click or press Space to view it large."),
+                ));
+        };
+        let ids = self.selected_ids();
+
+        // Big thumbnail with palette.
+        if let Some(t) = self.thumbs.get(d.id) {
+            body = body.child(
+                div()
+                    .w_full()
+                    .h(px(200.))
+                    .rounded(px(R_MD))
+                    .overflow_hidden()
+                    .bg(c::raised2())
+                    .child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain)),
+            );
+        }
+        if sel > 1 {
+            body = body.child(div().text_color(c::accent()).font_weight(FontWeight::MEDIUM).child(format!("{sel} photos selected: actions apply to all")));
+        }
+        if !d.palette.is_empty() {
+            let mut row = div().flex().gap_1().h(px(18.));
+            for (i, hexs) in d.palette.iter().enumerate() {
+                let h = d.hue;
+                let colour = hex(hexs);
+                row = row.child(
+                    div()
+                        .id(("pal", i))
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(R_SM))
+                        .bg(colour)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Filter by the photo's dominant hue (or monochrome).
+                            this.filters.retain(|f| !matches!(f, Filter::Hue { .. } | Filter::Monochrome));
+                            this.filters.push(match h {
+                                Some(h) => Filter::Hue { hue: h, tolerance: 20. },
+                                None => Filter::Monochrome,
+                            });
+                            this.requery(cx);
+                        })),
+                );
+            }
+            body = body.child(row);
+        }
+
+        // Rating, flag, label.
+        let mut stars = div().flex().items_center().gap_0p5();
+        for r in 1..=5u8 {
+            stars = stars.child(
+                div()
+                    .id(("star", r as u64))
+                    .px_0p5()
+                    .text_size(px(18.))
+                    .cursor_pointer()
+                    .text_color(if r <= d.rating { c::star() } else { c::raised2() })
+                    .hover(|s| s.text_color(c::star()))
+                    .child("★")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let cur = this.detail.as_ref().map(|d| d.rating).unwrap_or(0);
+                        this.rate(if cur == r { 0 } else { r }, cx)
+                    })),
+            );
+        }
+        let mut labels = div().flex().gap_1p5();
+        for l in [ColorLabel::Red, ColorLabel::Yellow, ColorLabel::Green, ColorLabel::Blue, ColorLabel::Purple] {
+            labels = labels.child(
+                div()
+                    .id(("label", l.to_i64() as u64))
+                    .size(px(16.))
+                    .rounded(px(PILL))
+                    .bg(rgb(l.hex()))
+                    .cursor_pointer()
+                    .when(d.color_label == l, |s| s.border_2().border_color(c::text()))
+                    .when(d.color_label != l, |s| s.opacity(0.55))
+                    .on_click(cx.listener(move |this, _, _, cx| this.label(l, cx))),
+            );
+        }
+        body = body.child(
+            card()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(div().flex().items_center().justify_between().child(stars).child(labels))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1p5()
+                        .child(chip("pick", "⚑ Pick", d.flag == Flag::Pick).on_click(cx.listener(|this, _, _, cx| {
+                            let f = if this.detail.as_ref().map(|d| d.flag) == Some(Flag::Pick) { Flag::None } else { Flag::Pick };
+                            this.flag(f, cx)
+                        })))
+                        .child(chip("reject", "✕ Reject", d.flag == Flag::Reject).on_click(cx.listener(|this, _, _, cx| {
+                            let f = if this.detail.as_ref().map(|d| d.flag) == Some(Flag::Reject) { Flag::None } else { Flag::Reject };
+                            this.flag(f, cx)
+                        }))),
+                ),
+        );
+
+        // Camera stats.
+        let mut grid = div().flex().flex_wrap().gap_1p5();
+        if let Some(v) = d.iso {
+            grid = grid.child(stat("ISO", v.to_string()));
+        }
+        if let Some(v) = d.aperture {
+            grid = grid.child(stat("Aperture", format!("f/{v:.1}").replace(".0", "")));
+        }
+        if let Some(v) = d.shutter {
+            grid = grid.child(stat("Shutter", theme::fmt_shutter(v)));
+        }
+        if let Some(v) = d.focal_length {
+            grid = grid.child(stat("Focal", format!("{v:.0} mm")));
+        }
+        if let (Some(w), Some(h)) = (d.width, d.height) {
+            grid = grid.child(stat("Size", format!("{w}×{h}")));
+        }
+        grid = grid.child(stat("File", theme::fmt_bytes(d.file_size)));
+        let mut info = card().p_3().flex().flex_col().gap_2().child(label("Camera"));
+        if let Some(t) = d.taken_at {
+            info = info.child(div().font_weight(FontWeight::MEDIUM).child(theme::fmt_time(t)));
+        }
+        let cam = d.camera_model.clone().unwrap_or_else(|| "Unknown camera".into());
+        info = info
+            .child(self.filter_link("cam-link", cam.clone(), d.camera_model.clone().map(Filter::Camera), cx))
+            .when_some(d.lens.clone(), |i, lens| i.child(self.filter_link("lens-link", lens.clone(), Some(Filter::Lens(lens)), cx)))
+            .child(grid);
+        if let Some((lat, lon)) = d.gps {
+            info = info.child(div().text_size(px(11.5)).text_color(c::muted()).child(format!("⌖ {lat:.4}, {lon:.4}")));
+        }
+        body = body.child(info);
+
+        // Organisation.
+        let mut org = card().p_3().flex().flex_col().gap_2();
+        org = org.child(label("Shoots"));
+        let mut shoot_chips = div().flex().flex_wrap().gap_1p5();
+        for (sid, name) in &d.shoots {
+            let sid = *sid;
+            shoot_chips = shoot_chips.child(chip(("in-shoot", sid as u64), name.clone(), true).on_click(cx.listener(move |this, _, _, cx| {
+                this.set_view(View::Shoot { id: sid, section: None }, cx)
+            })));
+        }
+        let ids2 = ids.clone();
+        shoot_chips = shoot_chips.child(chip("add-shoot-i", "＋ Shoot", false).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            this.menu = Some(Menu { kind: MenuKind::AddToShoot(ids2.clone()), pos: ev.position() });
+            cx.notify();
+        })));
+        org = org.child(shoot_chips).child(label("People & things"));
+        let mut thing_chips = div().flex().flex_wrap().gap_1p5();
+        for t in &d.things {
+            let tid = t.id;
+            let ids = ids.clone();
+            thing_chips = thing_chips.child(chip(("tag", tid as u64), format!("{}  ✕", t.name), true).on_click(cx.listener(move |this, _, _, cx| {
+                let _ = this.cat.untag(&ids, tid);
+                this.reload_sidebar();
+                this.refresh_detail();
+                cx.notify();
+            })));
+        }
+        let ids3 = ids.clone();
+        thing_chips = thing_chips.child(chip("add-tag", "＋ Tag", false).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            this.menu = Some(Menu { kind: MenuKind::Tag(ids3.clone()), pos: ev.position() });
+            cx.notify();
+        })));
+        org = org.child(thing_chips).child(label("Collections"));
+        let mut col_chips = div().flex().flex_wrap().gap_1p5();
+        for (cid, name) in &d.collections {
+            let cid = *cid;
+            col_chips = col_chips.child(chip(("in-col", cid as u64), name.clone(), true).on_click(cx.listener(move |this, _, _, cx| {
+                this.set_view(View::Collection(cid), cx)
+            })));
+        }
+        let ids4 = ids.clone();
+        col_chips = col_chips.child(chip("add-col-i", "＋ Collection", false).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            this.menu = Some(Menu { kind: MenuKind::AddToCollection(ids4.clone()), pos: ev.position() });
+            cx.notify();
+        })));
+        body = body.child(org.child(col_chips));
+
+        // Files.
+        let mut files = card().p_3().flex().flex_col().gap_1p5().child(label("Files"));
+        for f in &d.files {
+            let online = self.online.contains(&f.source_id);
+            let path = std::path::PathBuf::from(&f.abs_path);
+            files = files.child(
+                div()
+                    .id(SharedString::from(format!("file-{}", f.file_id)))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(c::text()))
+                    .text_color(c::text2())
+                    .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
+                    .child(dot(if online { c::green() } else { c::muted() }, 6.))
+                    .child(div().flex_1().min_w_0().text_size(px(11.5)).truncate().child(f.rel_path.clone())),
+            );
+        }
+        body = body.child(files);
+
+        card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden().child(body)
+    }
+
+    fn filter_link(&self, id: &'static str, text: String, f: Option<Filter>, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(id)
+            .text_color(c::text2())
+            .cursor_pointer()
+            .hover(|s| s.text_color(c::accent()))
+            .child(text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(f) = f.clone() {
+                    if !this.filters.contains(&f) {
+                        this.filters.push(f);
+                        this.requery(cx);
+                    }
+                }
+            }))
+    }
+
+    // ------------------------------------------------------------ viewer
+
+    fn stage_image(&mut self, id: AssetId) -> Option<(Arc<RenderImage>, bool)> {
+        if let Some(v) = self.viewer.as_ref().filter(|v| v.id == id) {
+            return Some((v.image.clone(), true));
+        }
+        if let Some(t) = self.thumbs.get(id) {
+            return Some((t, false));
+        }
+        let hash = self.cat.grid_items(&[id]).ok()?.into_iter().next()?.thumbhash;
+        self.thumbs.placeholder(id, hash.as_deref()).map(|p| (p, false))
+    }
+
+    fn render_stage(&mut self, id: Option<AssetId>, cx: &mut Context<Self>) -> Div {
+        let mut stage = div().relative().flex_1().min_h_0().w_full().flex().items_center().justify_center();
+        if let Some(id) = id {
+            if let Some((image, sharp)) = self.stage_image(id) {
+                stage = stage.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain));
+                if !sharp {
+                    stage = stage.child(
+                        div().absolute().top(px(12.)).right(px(12.)).px_2().py_0p5().rounded(px(PILL)).bg(c::scrim()).text_size(px(11.)).text_color(c::text2()).child("loading full image…"),
+                    );
+                }
+            }
+        }
+        self.pump_thumbs(cx);
+        stage
+    }
+
+    fn render_histogram(&self) -> Option<Div> {
+        let v = self.viewer.as_ref()?;
+        let hist: &[[u32; 256]; 4] = &v.histogram;
+        let max = hist.iter().take(3).flat_map(|h| h[2..254].iter()).copied().max().unwrap_or(1).max(1) as f32;
+        let mut bars = div().flex().items_end().h(px(64.)).w(px(256.)).gap_0();
+        for i in (0..256).step_by(2) {
+            let l = (hist[3][i] + hist[3][i + 1]) as f32 / 2. / max;
+            let r = (hist[0][i] + hist[0][i + 1]) as f32 / 2. / max;
+            let g = (hist[1][i] + hist[1][i + 1]) as f32 / 2. / max;
+            let b = (hist[2][i] + hist[2][i + 1]) as f32 / 2. / max;
+            bars = bars.child(
+                div()
+                    .relative()
+                    .w(px(2.))
+                    .h_full()
+                    .child(div().absolute().bottom_0().w_full().h(relative(r.min(1.))).bg(rgba(0xff5c6c70)))
+                    .child(div().absolute().bottom_0().w_full().h(relative(g.min(1.))).bg(rgba(0x4ade8070)))
+                    .child(div().absolute().bottom_0().w_full().h(relative(b.min(1.))).bg(rgba(0x60a5fa70)))
+                    .child(div().absolute().bottom_0().w_full().h(relative(l.min(1.))).bg(rgba(0xffffff55))),
+            );
+        }
+        let total: u32 = hist[3].iter().sum::<u32>().max(1);
+        let clip_lo = hist[3][..3].iter().sum::<u32>() as f32 / total as f32 * 100.;
+        let clip_hi = hist[3][253..].iter().sum::<u32>() as f32 / total as f32 * 100.;
+        Some(
+            div()
+                .p_2()
+                .rounded(px(R_MD))
+                .bg(c::scrim())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(bars)
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_size(px(10.))
+                        .text_color(if clip_lo > 2. { c::accent2() } else { c::muted() })
+                        .child(format!("shadows clipped {clip_lo:.1}%"))
+                        .child(div().text_color(if clip_hi > 2. { c::red() } else { c::muted() }).child(format!("highlights {clip_hi:.1}%"))),
+                ),
+        )
+    }
+
+    fn exif_line(d: &AssetDetail) -> String {
+        let mut parts = vec![];
+        if let Some(m) = &d.camera_model {
+            parts.push(m.clone());
+        }
+        if let Some(v) = d.focal_length {
+            parts.push(format!("{v:.0}mm"));
+        }
+        if let Some(v) = d.aperture {
+            parts.push(format!("f/{v:.1}").replace(".0", ""));
+        }
+        if let Some(v) = d.shutter {
+            parts.push(theme::fmt_shutter(v));
+        }
+        if let Some(v) = d.iso {
+            parts.push(format!("ISO {v}"));
+        }
+        parts.join("  ·  ")
+    }
+
+    pub fn render_viewer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = self.cursor_id();
+        let stage = self.render_stage(id, cx);
+        let d = self.detail.clone();
+        let pos = self.cursor.map(|c| c + 1).unwrap_or(0);
+
+        // Filmstrip around the cursor.
+        let mut strip = div().flex().gap_1p5().justify_center().h(px(64.));
+        if let Some(cur) = self.cursor {
+            let lo = cur.saturating_sub(6);
+            let hi = (cur + 7).min(self.items.len());
+            for ix in lo..hi {
+                let g = self.items[ix].clone();
+                let t = self.thumbs.get(g.id).or_else(|| self.thumbs.placeholder(g.id, g.thumbhash.as_deref()));
+                strip = strip.child(
+                    div()
+                        .id(("strip", ix))
+                        .size(px(60.))
+                        .flex_none()
+                        .rounded(px(R_SM))
+                        .overflow_hidden()
+                        .bg(c::raised())
+                        .cursor_pointer()
+                        .border_2()
+                        .border_color(if ix == cur { c::accent() } else { gpui::transparent_black().into() })
+                        .when(ix != cur, |s| s.opacity(0.6))
+                        .when_some(t, |s, t| s.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Cover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.cursor = Some(ix);
+                            this.selection = [this.items[ix].id].into();
+                            this.refresh_detail();
+                            this.load_viewer(cx);
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("viewer")
+            .absolute()
+            .inset_0()
+            .bg(rgb(0x050507))
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(52.))
+                    .px_4()
+                    .child(pill("close-viewer", "← Back", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
+                    .child(div().text_color(c::text2()).child(format!("{pos} / {}", self.items.len())))
+                    .child(div().flex_1())
+                    .when_some(d.clone().filter(|_| self.viewer_info), |b, d| b.child(div().text_color(c::text2()).child(Self::exif_line(&d))))
+                    .child(div().flex_1())
+                    .when_some(d.clone(), |b, d| {
+                        b.child(div().text_color(c::star()).child("★".repeat(d.rating as usize)))
+                            .when(d.flag == Flag::Pick, |b| b.child(chip("vflag", "⚑ Pick", true)))
+                            .when(d.flag == Flag::Reject, |b| b.child(chip("vflag", "✕ Rejected", true)))
+                    })
+                    .child(chip("hist", "Histogram", self.viewer_hist).on_click(cx.listener(|this, _, _, cx| {
+                        this.viewer_hist = !this.viewer_hist;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                stage.px_4().when_some(self.render_histogram().filter(|_| self.viewer_hist), |s, h| {
+                    s.child(div().absolute().bottom(px(12.)).right(px(28.)).child(h))
+                }),
+            )
+            .child(div().py_3().child(strip))
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pb_3()
+                    .text_size(px(11.))
+                    .text_color(c::muted())
+                    .child("← → browse   ·   0–5 rate   ·   P pick   X reject   U unflag   ·   6–9 colour   ·   H histogram   ·   Esc back"),
+            )
+    }
+
+    // ------------------------------------------------------------ spree
+
+    pub fn render_spree(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(s) = &self.spree else { return div().into_any_element() };
+        let total = s.items.len();
+        let cursor = s.spree.cursor as usize;
+        let id = s.items.get(cursor).copied();
+        let decided = s.spree.decided as usize;
+        let current = id.and_then(|i| s.decisions.get(&i).copied());
+        let buckets = s.spree.buckets.clone();
+        let name = s.spree.name.clone();
+        let flash = s.flash.clone().filter(|f| f.2.elapsed().as_millis() < 450);
+        let all_done = decided >= total;
+        let stage = self.render_stage(id, cx);
+
+        let mut bucket_row = div().flex().gap_3().justify_center().flex_wrap();
+        for b in &buckets {
+            let bid = b.id;
+            let colour = hex(&b.color);
+            let chosen = current == Some(Some(bid));
+            let key = match b.key.as_str() {
+                "left" => "←".to_string(),
+                "right" => "→".to_string(),
+                "up" => "↑".to_string(),
+                k => k.to_uppercase(),
+            };
+            bucket_row = bucket_row.child(
+                div()
+                    .id(("bucket", bid as u64))
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .h(px(48.))
+                    .px_5()
+                    .rounded(px(PILL))
+                    .bg(if chosen { colour.into() } else { c::raised() })
+                    .border_2()
+                    .border_color(colour)
+                    .cursor_pointer()
+                    .hover(|st| st.bg(c::hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.spree_decide(Some(bid), cx)))
+                    .child(
+                        div()
+                            .px_2()
+                            .rounded(px(R_SM))
+                            .bg(c::scrim())
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::BOLD)
+                            .child(key),
+                    )
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(b.name.clone()))
+                    .child(div().text_color(if chosen { c::text() } else { c::muted() }).child(b.count.to_string())),
+            );
+        }
+        bucket_row = bucket_row.child(
+            div()
+                .id("skip")
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(48.))
+                .px_4()
+                .rounded(px(PILL))
+                .bg(c::raised())
+                .border_1()
+                .border_color(c::border())
+                .cursor_pointer()
+                .text_color(c::text2())
+                .on_click(cx.listener(|this, _, _, cx| this.spree_decide(None, cx)))
+                .child("↓ Skip"),
+        );
+
+        div()
+            .id("spree")
+            .absolute()
+            .inset_0()
+            .bg(rgb(0x050507))
+            .flex()
+            .flex_col()
+            .occlude()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(56.))
+                    .px_4()
+                    .child(pill("close-spree", "← Save & exit", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(div().text_size(px(11.)).text_color(c::muted()).child(format!("photo {} of {total} · {decided} sorted", cursor + 1))),
+                    )
+                    .child(div().flex_1().px_6().child(progress_bar(decided as f32 / total.max(1) as f32, c::accent())))
+                    .child(pill("undo", "↶ Undo", false).on_click(cx.listener(|this, _, _, cx| this.spree_undo(cx))))
+                    .child(
+                        pill("complete", if all_done { "Complete ✓" } else { "Finish early" }, all_done)
+                            .on_click(cx.listener(|this, _, _, cx| this.complete_spree(cx))),
+                    ),
+            )
+            .child(
+                stage.px_6().when_some(flash, |s, (colour, text, _)| {
+                    s.child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            div()
+                                .px_6()
+                                .py_3()
+                                .rounded(px(PILL))
+                                .bg(colour)
+                                .text_color(rgb(0x0a0b0f))
+                                .text_size(px(22.))
+                                .font_weight(FontWeight::BOLD)
+                                .shadow(soft_shadow())
+                                .child(text),
+                        ),
+                    )
+                })
+                .when(current.is_some(), |s| {
+                    s.child(div().absolute().top(px(12.)).left(px(36.)).px_2p5().py_1().rounded(px(PILL)).bg(c::scrim()).text_size(px(11.)).text_color(c::text2()).child("already sorted: choose again to change"))
+                }),
+            )
+            .child(div().py_4().child(bucket_row))
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pb_3()
+                    .text_size(px(11.))
+                    .text_color(c::muted())
+                    .child("Arrow / number keys sort   ·   ↓ skip   ·   ↑ previous   ·   Backspace undo   ·   Esc saves and exits: continue any time"),
+            )
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------ menus
+
+    pub fn render_menu(&mut self, kind: MenuKind, pos: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut items: Vec<(String, Option<String>, Box<dyn Fn(&mut Self, &mut Context<Self>)>)> = vec![];
+        let title: String;
+        macro_rules! item {
+            ($label:expr, $f:expr) => {
+                items.push(($label.to_string(), None, Box::new($f)))
+            };
+            ($label:expr, $hint:expr, $f:expr) => {
+                items.push(($label.to_string(), Some($hint.to_string()), Box::new($f)))
+            };
+        }
+        let add_filter = |f: Filter| {
+            move |this: &mut Self, cx: &mut Context<Self>| {
+                if !this.filters.contains(&f) {
+                    this.filters.push(f.clone());
+                }
+                this.requery(cx);
+            }
+        };
+        match kind {
+            MenuKind::AddFilter => {
+                title = "Add filter".into();
+                item!("★★★ and up", "rating", add_filter(Filter::MinRating(3)));
+                item!("★★★★★ only", "rating", add_filter(Filter::ExactRating(5)));
+                item!("Unrated", "rating", add_filter(Filter::ExactRating(0)));
+                item!("Picks", "flag", add_filter(Filter::Flag(Flag::Pick)));
+                item!("Unflagged", "flag", add_filter(Filter::Flag(Flag::None)));
+                item!("RAW files", "type", add_filter(Filter::Kind(AssetKind::Raw)));
+                item!("JPEG files", "type", add_filter(Filter::Kind(AssetKind::Jpeg)));
+                item!("Low light · ISO 1600+", "exposure", add_filter(Filter::Iso { min: Some(1600), max: None }));
+                item!("Clean · ISO ≤ 400", "exposure", add_filter(Filter::Iso { min: None, max: Some(400) }));
+                item!("Wide open · ≤ f/2.8", "aperture", add_filter(Filter::Aperture { min: None, max: Some(2.8) }));
+                item!("Deep focus · ≥ f/8", "aperture", add_filter(Filter::Aperture { min: Some(8.), max: None }));
+                item!("Wide · ≤ 35 mm", "focal", add_filter(Filter::Focal { min: None, max: Some(35.) }));
+                item!("Portrait · 50–135 mm", "focal", add_filter(Filter::Focal { min: Some(50.), max: Some(135.) }));
+                item!("Tele · ≥ 135 mm", "focal", add_filter(Filter::Focal { min: Some(135.), max: None }));
+                item!("Slow shutter · ≥ 1/30", "shutter", add_filter(Filter::Shutter { min: Some(1. / 30.), max: None }));
+                item!("Has near-duplicates", "", add_filter(Filter::HasDuplicates));
+                item!("Monochrome", "colour", add_filter(Filter::Monochrome));
+                for (name, hue) in [("Reds", 0.), ("Oranges", 30.), ("Yellows", 55.), ("Greens", 120.), ("Teals", 175.), ("Blues", 215.), ("Purples", 275.), ("Pinks", 325.)] {
+                    item!(name, "colour", add_filter(Filter::Hue { hue, tolerance: 22. }));
+                }
+                if let Some(here) = Some(self.online.clone()) {
+                    item!("Available on this computer", "source", add_filter(Filter::OnSources(here)));
+                }
+                for (cam, n) in self.cat.distinct("camera_model").unwrap_or_default().into_iter().take(8) {
+                    item!(cam.clone(), format!("{n}"), add_filter(Filter::Camera(cam.clone())));
+                }
+                for (lens, n) in self.cat.distinct("lens").unwrap_or_default().into_iter().take(8) {
+                    item!(lens.clone(), format!("{n}"), add_filter(Filter::Lens(lens.clone())));
+                }
+            }
+            MenuKind::Sort => {
+                title = "Sort by".into();
+                for &k in SortKey::ALL {
+                    let mark = if k == self.sort { if self.descending { "  ↓" } else { "  ↑" } } else { "" };
+                    item!(format!("{}{mark}", k.label()), move |this: &mut Self, cx: &mut Context<Self>| {
+                        if this.sort == k {
+                            this.descending = !this.descending;
+                        } else {
+                            this.sort = k;
+                            this.descending = matches!(k, SortKey::CaptureTime | SortKey::Added | SortKey::Rating | SortKey::Sharpness | SortKey::FileSize);
+                        }
+                        this.requery(cx);
+                    });
+                }
+            }
+            MenuKind::AddToShoot(ids) => {
+                title = format!("Add {} to shoot", ids.len());
+                let i2 = ids.clone();
+                item!("＋ New shoot…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.open_prompt(PromptKind::NewShoot { assets: i2.clone() }, "New shoot", "", cx)
+                });
+                for sh in self.shoots.clone() {
+                    let i = ids.clone();
+                    let sid = sh.id;
+                    item!(sh.name.clone(), format!("{}", sh.count), move |this: &mut Self, _cx: &mut Context<Self>| {
+                        let _ = this.cat.add_to_shoot(sid, &i, None);
+                        this.toast("Added to shoot");
+                        this.reload_sidebar();
+                        this.refresh_detail();
+                    });
+                    for sec in sh.sections {
+                        let i = ids.clone();
+                        item!(format!("    › {}", sec.name), move |this: &mut Self, _cx: &mut Context<Self>| {
+                            let _ = this.cat.set_section(sec.id, &i);
+                            this.toast("Moved to section");
+                            this.reload_sidebar();
+                            this.refresh_detail();
+                        });
+                    }
+                }
+                if let View::Shoot { id, .. } = self.view {
+                    let i = ids.clone();
+                    item!("Remove from this shoot", move |this: &mut Self, cx: &mut Context<Self>| {
+                        let _ = this.cat.remove_from_shoot(id, &i);
+                        this.reload_sidebar();
+                        this.requery(cx);
+                    });
+                }
+            }
+            MenuKind::AddToCollection(ids) => {
+                title = format!("{} photo{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
+                let i2 = ids.clone();
+                item!("Open large", move |this: &mut Self, cx: &mut Context<Self>| this.open_viewer(cx));
+                item!("Add to shoot…", {
+                    let i = ids.clone();
+                    move |this: &mut Self, cx: &mut Context<Self>| {
+                        let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                        this.menu = Some(Menu { kind: MenuKind::AddToShoot(i.clone()), pos });
+                        cx.notify();
+                    }
+                });
+                item!("Tag person / thing…", {
+                    let i = ids.clone();
+                    move |this: &mut Self, cx: &mut Context<Self>| {
+                        let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                        this.menu = Some(Menu { kind: MenuKind::Tag(i.clone()), pos });
+                        cx.notify();
+                    }
+                });
+                item!("＋ New collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.open_prompt(PromptKind::NewCollection { assets: i2.clone() }, "New collection", "", cx)
+                });
+                for col in self.collections.clone().into_iter().filter(|c| c.kind != CollectionKind::Smart) {
+                    let i = ids.clone();
+                    item!(format!("Add to {}", col.name), format!("{}", col.count), move |this: &mut Self, _cx: &mut Context<Self>| {
+                        let _ = this.cat.add_to_collection(col.id, &i);
+                        this.toast(format!("Added to {}", col.name));
+                        this.reload_sidebar();
+                        this.refresh_detail();
+                    });
+                }
+                if let View::Collection(cid) = self.view {
+                    let i = ids.clone();
+                    item!("Remove from this collection", move |this: &mut Self, cx: &mut Context<Self>| {
+                        let _ = this.cat.remove_from_collection(cid, &i);
+                        this.reload_sidebar();
+                        this.requery(cx);
+                    });
+                }
+                let i = ids.clone();
+                item!("Start a spree with these…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Ids(i.clone()))), pos });
+                    cx.notify();
+                });
+                item!("Show in folder", move |this: &mut Self, cx: &mut Context<Self>| {
+                    if let Some(f) = this.cursor_id().and_then(|id| this.cat.files_of(id).ok()).and_then(|f| f.into_iter().next()) {
+                        cx.reveal_path(std::path::Path::new(&f.abs_path));
+                    }
+                });
+            }
+            MenuKind::Tag(ids) => {
+                title = "Tag".into();
+                for (label, kind) in [("＋ New person…", ThingKind::Person), ("＋ New animal…", ThingKind::Animal), ("＋ New thing / tag…", ThingKind::Custom)] {
+                    let i = ids.clone();
+                    item!(label, move |this: &mut Self, cx: &mut Context<Self>| {
+                        this.open_prompt(PromptKind::NewThing { assets: i.clone(), kind }, "Name", "", cx)
+                    });
+                }
+                for t in self.things.clone() {
+                    let i = ids.clone();
+                    item!(t.name.clone(), t.kind.label(), move |this: &mut Self, _cx: &mut Context<Self>| {
+                        let _ = this.cat.tag(&i, t.id);
+                        this.reload_sidebar();
+                        this.refresh_detail();
+                    });
+                }
+            }
+            MenuKind::NewSpree(q) => {
+                let n = self.cat.query_ids(&q).map(|v| v.len()).unwrap_or(0);
+                title = format!("New spree · {n} photos");
+                for (name, buckets) in preset_buckets() {
+                    let q = q.clone();
+                    item!(name, move |this: &mut Self, cx: &mut Context<Self>| {
+                        let default = format!("Spree · {}", this.view_title());
+                        this.open_prompt(PromptKind::NewSpree { query: q.clone(), buckets: buckets.clone() }, "Name this spree", &default, cx)
+                    });
+                }
+            }
+            MenuKind::Source(id) => {
+                title = self.sources.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                let (a, b, c2) = (id.clone(), id.clone(), id.clone());
+                item!("Rescan now", move |this: &mut Self, _cx: &mut Context<Self>| this.indexer.send(shoebox_index::Command::Scan(a.clone())));
+                item!("Locate folder… (moved / new drive letter)", move |this: &mut Self, cx: &mut Context<Self>| this.relink_source(b.clone(), cx));
+                item!("Remove from Shoebox (files are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let _ = this.cat.remove_source(&c2);
+                    this.reload_sidebar();
+                    this.set_view(View::All, cx);
+                });
+            }
+            MenuKind::Shoot(id) => {
+                title = "Shoot".into();
+                let name = self.shoots.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameShoot(id), "Rename shoot", &name, cx));
+                item!("Add section…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::NewSection { shoot: id, assets: vec![] }, "New section", "", cx));
+                item!("Start spree on this shoot…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Shoot(id))), pos });
+                    cx.notify();
+                });
+                item!("Delete shoot (photos are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let _ = this.cat.delete_shoot(id);
+                    this.reload_sidebar();
+                    this.set_view(View::All, cx);
+                });
+            }
+            MenuKind::Collection(id) => {
+                title = "Collection".into();
+                let col = self.collections.iter().find(|c| c.id == id).cloned();
+                let name = col.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+                if col.as_ref().is_some_and(|c| c.kind == CollectionKind::Ephemeral) {
+                    let n = name.clone();
+                    item!("Keep this collection…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::KeepCollection(id), "Keep collection as", &n, cx));
+                }
+                if let Some(link) = col.as_ref().and_then(|c| c.drive_link.clone()) {
+                    item!("Copy Drive link", move |_this: &mut Self, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())));
+                }
+                item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameCollection(id), "Rename collection", &name, cx));
+                item!("Start spree on this collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Collection(id))), pos });
+                    cx.notify();
+                });
+                item!("Delete collection (photos are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let _ = this.cat.delete_collection(id);
+                    this.reload_sidebar();
+                    this.set_view(View::All, cx);
+                });
+            }
+            MenuKind::Spree(id) => {
+                title = "Spree".into();
+                let sp = self.sprees.iter().find(|s| s.id == id).cloned();
+                let name = sp.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+                item!("Continue", move |this: &mut Self, cx: &mut Context<Self>| this.open_spree(id, cx));
+                if sp.as_ref().is_some_and(|s| s.status == SpreeStatus::Completed) {
+                    item!("Reopen", move |this: &mut Self, _cx: &mut Context<Self>| {
+                        let _ = this.cat.reopen_spree(id);
+                        this.reload_sidebar();
+                    });
+                }
+                item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameSpree(id), "Rename spree", &name, cx));
+                item!("Delete spree (kept collections stay)", move |this: &mut Self, _cx: &mut Context<Self>| {
+                    let _ = this.cat.delete_spree(id);
+                    this.reload_sidebar();
+                });
+            }
+        }
+
+        let items: Vec<(String, Option<String>, Arc<dyn Fn(&mut Self, &mut Context<Self>)>)> =
+            items.into_iter().map(|(l, h, f)| (l, h, Arc::from(f))).collect();
+        let mut list = div().id("menu-list").flex().flex_col().max_h(px(420.)).overflow_y_scroll().p_1();
+        for (i, (label_text, hint, f)) in items.into_iter().enumerate() {
+            list = list.child(
+                div()
+                    .id(("menu-item", i))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(30.))
+                    .px_2p5()
+                    .rounded(px(R_SM))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c::hover()))
+                    .child(div().flex_1().truncate().child(label_text))
+                    .when_some(hint, |d, h| d.child(div().text_size(px(11.)).text_color(c::muted()).child(h)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let before = this.menu.as_ref().map(|m| format!("{:?}", m.kind));
+                        f(this, cx);
+                        // Close unless the action opened a different menu.
+                        if this.menu.as_ref().map(|m| format!("{:?}", m.kind)) == before {
+                            this.menu = None;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .id("menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(
+                deferred(
+                    anchored().position(pos).snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .id("menu")
+                            .occlude()
+                            .w(px(280.))
+                            .bg(c::raised())
+                            .border_1()
+                            .border_color(c::border_strong())
+                            .rounded(px(R_LG))
+                            .shadow(soft_shadow())
+                            .text_size(px(12.5))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(div().px_3p5().pt_2p5().pb_1().child(label(title)))
+                            .child(list),
+                    ),
+                )
+                .with_priority(1),
+            )
+    }
+
+    // ------------------------------------------------------------ prompt
+
+    pub fn render_prompt(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.prompt.as_ref().expect("prompt");
+        div()
+            .id("prompt-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(c::scrim())
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.prompt = None;
+                cx.notify();
+            }))
+            .child(
+                card()
+                    .id("prompt")
+                    .w(px(420.))
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .shadow(soft_shadow())
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(p.title.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(40.))
+                            .px_3()
+                            .rounded(px(R_MD))
+                            .bg(c::bg())
+                            .border_1()
+                            .border_color(c::accent())
+                            .child(div().child(p.text.clone()))
+                            .child(div().w(px(1.5)).h(px(18.)).bg(c::accent())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().text_size(px(11.)).text_color(c::muted()).child("Enter to confirm · Esc to cancel"))
+                            .child(pill("prompt-cancel", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                                this.prompt = None;
+                                cx.notify();
+                            })))
+                            .child(pill("prompt-ok", "OK", true).on_click(cx.listener(|this, _, window, cx| {
+                                let ev = KeyDownEvent {
+                                    keystroke: Keystroke::parse("enter").unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                };
+                                this.on_key(&ev, window, cx);
+                            }))),
+                    ),
+            )
+    }
+}

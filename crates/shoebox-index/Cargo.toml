@@ -27,4 +27,5 @@ trash = "5"
 num_cpus = "1"
 
 [dev-dependencies]
+jpeg-encoder = "0.7"
 tempfile.workspace = true
