@@ -51,6 +51,7 @@ impl Render for ShoeboxApp {
             .key_context("Shoebox")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.browse_scroll(ev, cx)))
             .size_full()
             .relative()
             .flex()
@@ -70,6 +71,9 @@ impl Render for ShoeboxApp {
                     .min_h_0()
                     .child(self.render_sidebar(cx))
                     .child(main)
+                    .when(self.peek.is_some() && self.mode == Mode::Browse && self.menu.is_none(), |d| {
+                        d.child(self.render_peek(cx))
+                    })
                     .when(self.mode == Mode::Viewer, |d| d.child(self.render_viewer(window, cx)))
                     .when(matches!(self.mode, Mode::Spree(_)), |d| d.child(self.render_spree(window, cx)))
                     .when_some(self.menu.as_ref().map(|m| (m.kind.clone(), m.pos)), |d, (kind, pos)| {
@@ -268,14 +272,12 @@ impl ShoeboxApp {
                     .rounded(px(R_MD))
                     .cursor_pointer()
                     .hover(|s| s.bg(c::tint_subtle()))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.is_right_click() {
-                            this.menu = Some(Menu { kind: MenuKind::Spree(id), pos: ev.position() });
-                            cx.notify();
-                        } else {
-                            this.open_spree(id, cx)
-                        }
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.menu = Some(Menu { kind: MenuKind::Spree(id), pos: ev.position });
+                        cx.stop_propagation();
+                        cx.notify();
                     }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_spree(id, cx)))
                     .child(
                         div()
                             .flex()
@@ -306,14 +308,12 @@ impl ShoeboxApp {
             list = list.child(
                 self.nav_item(("col", id as u64), icon, col.name.clone(), Some(col.count as u64), v == View::Collection(id))
                     .when(col.kind == CollectionKind::Ephemeral, |d| d.opacity(0.8))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.is_right_click() {
-                            this.menu = Some(Menu { kind: MenuKind::Collection(id), pos: ev.position() });
-                            cx.notify();
-                        } else {
-                            this.set_view(View::Collection(id), cx)
-                        }
-                    })),
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.menu = Some(Menu { kind: MenuKind::Collection(id), pos: ev.position });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_view(View::Collection(id), cx))),
             );
         }
 
@@ -365,13 +365,13 @@ impl ShoeboxApp {
                     .cursor_pointer()
                     .when(active, |d| d.bg(c::subtle()).border_color(c::border_tint()).shadow(shadow_xs()))
                     .when(!active, |d| d.border_color(gpui::transparent_black()).hover(|s| s.bg(c::tint_subtle())))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.is_right_click() {
-                            this.menu = Some(Menu { kind: MenuKind::Source(id2.clone()), pos: ev.position() });
-                            cx.notify();
-                        } else {
-                            this.set_view(View::Folder(FolderRef::root(id2.clone())), cx)
-                        }
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.menu = Some(Menu { kind: MenuKind::Source(id.clone()), pos: ev.position });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_view(View::Folder(FolderRef::root(id2.clone())), cx)
                     }))
                     .child(div().w(px(20.)).flex().justify_center().child(status_dot(if online { c::green() } else { c::faint() })))
                     .child(
@@ -440,7 +440,7 @@ impl ShoeboxApp {
             View::Desktop => "Desktop".into(),
             View::Folder(f) => {
                 let root = self.sources.iter().find(|s| s.id == f.source_id).map_or("Files", |s| &s.name);
-                if f.dir.is_empty() { root.into() } else { format!("{root} / {}", f.dir) }
+                if f.dir.is_empty() { root.into() } else { f.name().into() }
             }
             View::All => "All photos".into(),
             View::Unsorted => "Not in a collection".into(),
@@ -541,7 +541,7 @@ impl ShoeboxApp {
                     this.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 })))
-            .when_some(folder, |d, f| {
+            .when_some(folder.clone(), |d, f| {
                 let parent = f.parent().map(View::Folder).unwrap_or(View::Desktop);
                 d.child(chip("folder-up", "↑ Up", false).on_click(cx.listener(move |this, _, _, cx| {
                     this.set_view(parent.clone(), cx);
@@ -593,6 +593,8 @@ impl ShoeboxApp {
                     .items_center()
                     .gap_2()
                     .h(px(34.))
+                    .child(chip("history-back", "←", false).on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx))))
+                    .child(chip("history-forward", "→", false).on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx))))
                     .child(
                         div()
                             .flex()
@@ -630,7 +632,24 @@ impl ShoeboxApp {
                         })),
                     )),
             )
+            .when_some(folder, |d, folder| d.child(self.render_breadcrumbs(&folder, cx)))
             .when(self.view != View::Desktop, |d| d.child(toolbar))
+    }
+
+    fn render_breadcrumbs(&self, folder: &FolderRef, cx: &mut Context<Self>) -> Div {
+        let source = self.sources.iter().find(|s| s.id == folder.source_id).map_or("Files", |s| &s.name);
+        let mut row = div().flex().flex_wrap().items_center().gap_1().px_1()
+            .child(chip("desktop-crumb", "Desktop", false).on_click(cx.listener(|this, _, _, cx| {
+                this.set_view(View::Desktop, cx);
+            })));
+        for (i, ancestor) in folder.ancestors().into_iter().chain(std::iter::once(folder.clone())).enumerate() {
+            let current = ancestor == *folder;
+            let name = if ancestor.dir.is_empty() { source } else { ancestor.name() };
+            row = row.child(div().text_color(c::muted()).child("›"))
+                .child(chip(("path-crumb", i), name.to_owned(), current)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_view(View::Folder(ancestor.clone()), cx))));
+        }
+        row
     }
 
     fn ephemeral_collection(&self) -> Option<i64> {
@@ -646,7 +665,7 @@ impl ShoeboxApp {
 
     // ------------------------------------------------------------ centre
 
-    fn render_folders(&self, cx: &mut Context<Self>) -> Div {
+    fn render_folders(&mut self, cx: &mut Context<Self>) -> Div {
         let desktop = self.view == View::Desktop;
         let mut tiles = div().flex().flex_wrap().gap_2();
         let mut count = 0;
@@ -664,20 +683,49 @@ impl ShoeboxApp {
                     &node.name
                 };
                 let photos = if desktop { node.unsorted } else { node.total };
+                let covers = if desktop { &node.unsorted_covers } else { &node.covers };
+                let mut artwork = div().relative().w(px(108.)).h(px(82.))
+                    .child(div().absolute().left(px(4.)).top(px(13.)).w(px(46.)).h(px(21.)).rounded(px(6.)).bg(rgb(0x677fa8)))
+                    .child(div().absolute().left(px(4.)).right(px(4.)).top(px(23.)).bottom(px(6.)).rounded(px(8.)).bg(rgb(0x506b99)));
+                for (i, &id) in covers.iter().take(3).enumerate() {
+                    let image = self.thumbs.get(id).or_else(|| self.thumbs.placeholder(id, tree.hashes.get(&id).map(Vec::as_slice)));
+                    artwork = artwork.child(
+                        div().absolute().left(px(14. + i as f32 * 24.)).top(px(13. - (i % 2) as f32 * 5.))
+                            .w(px(36.)).h(px(45.)).rounded(px(3.)).border_2().border_color(rgb(0xe6eefc))
+                            .bg(rgb(0x9eb7df)).overflow_hidden()
+                            .when_some(image, |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover))),
+                    );
+                }
+                artwork = artwork.child(div().absolute().left_0().right_0().bottom_0().h(px(43.)).rounded(px(8.))
+                    .border_1().border_color(rgb(0x98b7e7))
+                    .bg(linear_gradient(180., linear_color_stop(rgb(0x83a6da), 0.), linear_color_stop(rgb(0x5675a7), 1.))));
+                let context = folder.clone();
+                let selected = self.selected_folder.as_ref() == Some(&folder);
                 count += 1;
                 tiles = tiles.child(
                     div().id(SharedString::from(format!("folder:{}:{}", folder.source_id, folder.dir)))
-                        .w(px(154.)).p_3().rounded(px(R_LG))
-                        .bg(c::surface()).hover(|d| d.bg(c::raised())).cursor_pointer()
-                        .child(div().text_size(px(24.)).text_color(c::accent_text()).child("▰"))
+                        .w(px(142.)).p_2().flex().flex_col().items_center().rounded(px(R_MD))
+                        .hover(|d| d.bg(c::tint())).cursor_pointer()
+                        .when(selected, |d| d.bg(c::accent_subtle()))
+                        .child(artwork)
                         .child(div().truncate().child(name.to_owned()))
-                        .child(div().text_color(c::muted()).child(format!("{photos} photos")))
+                        .child(div().text_size(px(11.)).text_color(c::muted()).child(format!("{photos} photos")))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.selected_folder = Some(context.clone());
+                            this.menu = Some(Menu { kind: MenuKind::LinkFolder(context.clone()), pos: ev.position });
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                            if ev.is_right_click() {
-                                this.menu = Some(Menu { kind: MenuKind::LinkFolder(folder.clone()), pos: ev.position() });
-                                cx.notify();
-                            } else {
+                            this.search_focused = false;
+                            if ev.click_count() >= 2 {
                                 this.set_view(View::Folder(folder.clone()), cx);
+                            } else {
+                                this.selected_folder = Some(folder.clone());
+                                this.selection.clear();
+                                this.cursor = None;
+                                this.detail = None;
+                                cx.notify();
                             }
                         })),
                 );
@@ -687,6 +735,11 @@ impl ShoeboxApp {
             tiles = tiles.children(self.collections.iter().map(|col| {
                 let id = col.id;
                 pill(("desktop-collection", id as u64), col.name.clone(), false)
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.menu = Some(Menu { kind: MenuKind::Collection(id), pos: ev.position });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_view(View::Collection(id), cx)))
             }));
         }
@@ -716,7 +769,8 @@ impl ShoeboxApp {
         div().flex().flex_col().flex_1().min_w_0().h_full().pl_4()
             .child(folders)
             .when(!self.items.is_empty(), |d| d.child(
-                div().id("grid").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(photos)
+                div().id("grid").flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis()
+                    .track_scroll(&self.scroll).child(photos)
             ))
             .when(self.items.is_empty() && !self.loading && !matches!(self.view, View::Desktop | View::Folder(_)), |d| {
                 d.child(self.render_empty(cx))
@@ -728,6 +782,8 @@ impl ShoeboxApp {
         let g = self.items[ix].clone();
         let selected = self.selection.contains(&g.id);
         let is_cursor = self.cursor == Some(ix);
+        let hover = self.hover_photo == Some(g.id);
+        let id = g.id;
         let thumb = self.thumbs.get(g.id);
         let placeholder = if thumb.is_none() { self.thumbs.placeholder(g.id, g.thumbhash.as_deref()) } else { None };
 
@@ -735,30 +791,59 @@ impl ShoeboxApp {
             .id(("cell", g.id as u64))
             .absolute().left(px(rect.x)).top(px(rect.y))
             .w(px(rect.w)).h(px(rect.h))
-            .rounded(px(R_LG))
             .bg(c::surface())
             .cursor_pointer()
             .border_1()
             .border_color(if is_cursor && !selected { c::overlay_edge() } else { c::border() })
             .when(selected, |d| d.shadow(lens_shadow()))
             .hover(|d| d.border_color(c::border_strong()))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if ev.is_right_click() {
-                    if !this.selection.contains(&g.id) {
-                        this.click_item(ix, Modifiers::default(), 1, cx);
-                    }
-                    let ids = this.selected_ids();
-                    this.menu = Some(Menu { kind: MenuKind::AddToCollection(ids), pos: ev.position() });
+            .on_hover(cx.listener(move |this, active: &bool, window, cx| {
+                if *active && this.mode == Mode::Browse && this.peek.is_none() && this.menu.is_none() && this.prompt.is_none() {
+                    this.hover_photo = Some(id);
+                    this.hover_timer = Some(cx.spawn_in(window, async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(650)).await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if this.hover_photo == Some(id) && this.mode == Mode::Browse && this.menu.is_none() && this.prompt.is_none() {
+                                this.peek = Some((id, window.mouse_position()));
+                                this.fetch_viewer(id, false, cx);
+                                cx.notify();
+                            }
+                        });
+                    }));
                     cx.notify();
-                } else {
-                    this.click_item(ix, ev.modifiers(), ev.click_count(), cx)
+                } else if !*active && this.hover_photo == Some(id) {
+                    this.hover_photo = None;
+                    this.hover_timer = None;
+                    cx.notify();
                 }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !this.selection.contains(&id) {
+                    this.click_item(ix, Modifiers::default(), 1, cx);
+                }
+                this.menu = Some(Menu { kind: MenuKind::AddToCollection(this.selected_ids()), pos: ev.position });
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                this.click_item(ix, ev.modifiers(), ev.click_count(), cx)
             }));
 
-        let clip = div().absolute().inset_0().rounded(px(R_LG - 1.)).overflow_hidden();
+        let photo = |image: std::sync::Arc<RenderImage>, fit| {
+            let clip = div().absolute().inset_0().overflow_hidden()
+                .child(img(image).size_full().object_fit(fit));
+            if hover {
+                clip.with_animation(("hover-photo", id as u64), Animation::new(std::time::Duration::from_millis(110)), |d, t| {
+                    let edge = px(-3. * t);
+                    d.top(edge).left(edge).right(edge).bottom(edge)
+                }).into_any_element()
+            } else {
+                clip.into_any_element()
+            }
+        };
         frame = match (thumb, placeholder) {
-            (Some(t), _) => frame.child(clip.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain))),
-            (None, Some(p)) => frame.child(clip.child(img(ImageSource::Render(p)).size_full().object_fit(ObjectFit::Cover))),
+            (Some(t), _) => frame.child(photo(t, ObjectFit::Contain)),
+            (None, Some(p)) => frame.child(photo(p, ObjectFit::Cover)),
             (None, None) => frame.child(
                 div()
                     .size_full()
@@ -796,7 +881,7 @@ impl ShoeboxApp {
             }
             Flag::Reject => {
                 frame = frame
-                    .child(div().absolute().inset_0().rounded(px(R_LG - 1.)).bg(rgba(0x111620b8)))
+                    .child(div().absolute().inset_0().bg(rgba(0x111620b8)))
                     .child(overlay_badge().absolute().top(px(6.)).left(px(6.)).bg(c::red_subtle()).border_color(with_alpha(c::red_text(), 0.3)).text_color(c::red_text()).child("✕ Reject"))
             }
             Flag::None => {}

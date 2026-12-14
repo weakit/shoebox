@@ -74,6 +74,52 @@ pub struct SpreeState {
     pub flash: Option<(Rgba, String, Instant)>,
 }
 
+#[derive(Default)]
+struct HistorySwipe {
+    offset: f32,
+    last: Option<Instant>,
+    consumed: bool,
+}
+
+impl HistorySwipe {
+    /// One navigation at most per scroll burst, including momentum events.
+    fn push(&mut self, x: f32, y: f32, now: Instant) -> Option<bool> {
+        if x.abs() <= y.abs() * 1.5 {
+            return None;
+        }
+        if self.last.is_none_or(|last| now.duration_since(last) > Duration::from_millis(220)) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        if self.consumed {
+            return None;
+        }
+        self.offset += x;
+        if self.offset.abs() < 75. {
+            return None;
+        }
+        self.consumed = true;
+        Some(self.offset < 0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HistorySwipe;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn horizontal_history_ignores_vertical_scroll_and_debounces_momentum() {
+        let t = Instant::now();
+        let mut swipe = HistorySwipe::default();
+        assert_eq!(swipe.push(80., 70., t), None);
+        assert_eq!(swipe.push(35., 0., t), None);
+        assert_eq!(swipe.push(45., 2., t + Duration::from_millis(30)), Some(false));
+        assert_eq!(swipe.push(100., 0., t + Duration::from_millis(90)), None);
+        assert_eq!(swipe.push(-80., 0., t + Duration::from_millis(400)), Some(true));
+    }
+}
+
 pub struct ShoeboxApp {
     pub focus: FocusHandle,
     pub paths: Paths,
@@ -94,6 +140,9 @@ pub struct ShoeboxApp {
     pub things: Vec<Thing>,
 
     pub view: View,
+    pub back: Vec<View>,
+    pub forward: Vec<View>,
+    swipe: HistorySwipe,
     pub filters: Vec<Filter>,
     pub search: String,
     pub search_focused: bool,
@@ -129,6 +178,13 @@ pub struct ShoeboxApp {
     viewer_cache: Vec<ViewerImage>,
     pub viewer_hist: bool,
     pub viewer_info: bool,
+    pub hover_photo: Option<AssetId>,
+    pub selected_folder: Option<FolderRef>,
+    pub hover_timer: Option<Task<()>>,
+    pub peek: Option<(AssetId, Point<Pixels>)>,
+    pub viewer_zoom: f32,
+    pub viewer_pan: Point<Pixels>,
+    pub viewer_drag: Option<Point<Pixels>>,
     pub spree: Option<SpreeState>,
 
     pub menu: Option<Menu>,
@@ -176,6 +232,9 @@ impl ShoeboxApp {
             sprees: vec![],
             things: vec![],
             view: View::Desktop,
+            back: vec![],
+            forward: vec![],
+            swipe: HistorySwipe::default(),
             filters: vec![],
             search: String::new(),
             search_focused: false,
@@ -207,6 +266,13 @@ impl ShoeboxApp {
             viewer_cache: vec![],
             viewer_hist: true,
             viewer_info: true,
+            hover_photo: None,
+            selected_folder: None,
+            hover_timer: None,
+            peek: None,
+            viewer_zoom: 1.,
+            viewer_pan: point(px(0.), px(0.)),
+            viewer_drag: None,
             spree: None,
             menu: None,
             prompt: None,
@@ -320,7 +386,26 @@ impl ShoeboxApp {
     }
 
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.back.push(self.view.clone());
+            self.forward.clear();
+            self.show_view(view, cx);
+        }
+    }
+
+    pub fn navigate(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let (from, to) = if forward { (&mut self.forward, &mut self.back) } else { (&mut self.back, &mut self.forward) };
+        if let Some(view) = from.pop() {
+            to.push(self.view.clone());
+            self.show_view(view, cx);
+        }
+    }
+
+    fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.selected_folder = None;
+        self.hover_photo = None;
+        self.peek = None;
         self.folders.clear();
         self.items.clear();
         self.layout_key = None;
@@ -550,6 +635,7 @@ impl ShoeboxApp {
 
     pub fn click_item(&mut self, ix: usize, mods: Modifiers, count: usize, cx: &mut Context<Self>) {
         self.menu = None;
+        self.selected_folder = None;
         self.search_focused = false;
         let Some(id) = self.items.get(ix).map(|g| g.id) else { return };
         if mods.shift {
@@ -600,6 +686,7 @@ impl ShoeboxApp {
         self.scroll_to_photo(next);
         self.refresh_detail();
         if self.mode == Mode::Viewer {
+            self.reset_viewer_transform();
             self.load_viewer(cx);
         }
         cx.notify();
@@ -693,6 +780,9 @@ impl ShoeboxApp {
         if self.cursor.is_none() {
             return;
         }
+        self.hover_photo = None;
+        self.peek = None;
+        self.reset_viewer_transform();
         self.mode = Mode::Viewer;
         self.refresh_detail();
         self.load_viewer(cx);
@@ -749,7 +839,7 @@ impl ShoeboxApp {
         [i + 1, i + 2].iter().filter_map(|j| list.get(*j).copied()).collect()
     }
 
-    fn fetch_viewer(&mut self, id: AssetId, show: bool, cx: &mut Context<Self>) {
+    pub(crate) fn fetch_viewer(&mut self, id: AssetId, show: bool, cx: &mut Context<Self>) {
         if self.viewer_cache.iter().any(|v| v.id == id) {
             if show && self.viewer.as_ref().map(|v| v.id) != Some(id) {
                 self.load_viewer(cx);
@@ -795,6 +885,10 @@ impl ShoeboxApp {
             .ok();
         })
         .detach();
+    }
+
+    pub fn peek_image(&self, id: AssetId) -> Option<std::sync::Arc<RenderImage>> {
+        self.viewer_cache.iter().find(|v| v.id == id).map(|v| v.image.clone())
     }
 
     // ------------------------------------------------------------ sprees
@@ -986,6 +1080,11 @@ impl ShoeboxApp {
             cx.notify();
             return;
         }
+        if self.peek.is_some() && key == "escape" {
+            self.peek = None;
+            cx.notify();
+            return;
+        }
 
         match self.mode.clone() {
             Mode::Spree(_) => self.on_spree_key(key, cmd, window, cx),
@@ -1014,6 +1113,10 @@ impl ShoeboxApp {
 
     fn on_browse_key(&mut self, key: &str, m: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = m.platform || m.control;
+        if m.alt && matches!(key, "left" | "right") {
+            self.navigate(key == "right", cx);
+            return;
+        }
         if self.culling_key(key, cmd, cx) {
             return;
         }
@@ -1032,7 +1135,13 @@ impl ShoeboxApp {
             }
             "home" => self.move_cursor(-(self.items.len() as isize), m.shift, cx),
             "end" => self.move_cursor(self.items.len() as isize, m.shift, cx),
-            "enter" | "space" => self.open_viewer(cx),
+            "enter" | "space" => {
+                if let Some(folder) = self.selected_folder.clone() {
+                    self.set_view(View::Folder(folder), cx);
+                } else {
+                    self.open_viewer(cx);
+                }
+            }
             "a" if cmd => {
                 self.selection = self.items.iter().map(|g| g.id).collect();
                 cx.notify();
@@ -1073,6 +1182,41 @@ impl ShoeboxApp {
     pub fn zoom_grid(&mut self, f: f32, cx: &mut Context<Self>) {
         self.cell = (self.cell * f).clamp(96., 420.);
         cx.notify();
+    }
+
+    pub fn reset_viewer_transform(&mut self) {
+        self.viewer_zoom = 1.;
+        self.viewer_pan = point(px(0.), px(0.));
+        self.viewer_drag = None;
+    }
+
+    pub fn zoom_viewer(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let previous = self.viewer_zoom;
+        self.viewer_zoom = (self.viewer_zoom * (delta * 0.003).exp()).clamp(1., 8.);
+        if self.viewer_zoom == 1. {
+            self.reset_viewer_transform();
+        } else if self.viewer_zoom < previous {
+            let ratio = (self.viewer_zoom - 1.) / (previous - 1.);
+            self.viewer_pan = point(self.viewer_pan.x * ratio, self.viewer_pan.y * ratio);
+        }
+        cx.notify();
+    }
+
+    pub fn commit_peek(&mut self, id: AssetId, delta: f32, cx: &mut Context<Self>) {
+        if let Some(&index) = self.index_of.get(&id) {
+            self.click_item(index, Modifiers::default(), 2, cx);
+            self.zoom_viewer(delta, cx);
+        }
+    }
+
+    pub fn browse_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.mode != Mode::Browse || self.peek.is_some() || self.menu.is_some() || self.prompt.is_some() {
+            return;
+        }
+        let delta = ev.delta.pixel_delta(px(28.));
+        if let Some(forward) = self.swipe.push(delta.x.into(), delta.y.into(), Instant::now()) {
+            self.navigate(forward, cx);
+        }
     }
 
     fn scroll_to_photo(&self, index: usize) {

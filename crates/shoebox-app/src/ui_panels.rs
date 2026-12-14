@@ -243,11 +243,55 @@ impl ShoeboxApp {
         self.thumbs.placeholder(id, hash.as_deref()).map(|p| (p, false))
     }
 
+    pub fn render_peek(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((id, origin)) = self.peek else { return div().into_any_element() };
+        let image = self.peek_image(id).or_else(|| self.stage_image(id).map(|(image, _)| image));
+        div().id("photo-peek").absolute().inset_0().occlude().cursor_pointer()
+            .flex().flex_col().items_center().justify_center().gap_3()
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                let dx = f32::from(ev.position.x - origin.x);
+                let dy = f32::from(ev.position.y - origin.y);
+                if dx * dx + dy * dy > 36. {
+                    this.peek = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.commit_peek(id, 0., cx)))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let dy = f32::from(ev.delta.pixel_delta(px(40.)).y);
+                if dy != 0. {
+                    this.commit_peek(id, dy.abs(), cx);
+                }
+                cx.stop_propagation();
+            }))
+            .on_pinch(cx.listener(move |this, ev: &PinchEvent, _, cx| {
+                if ev.delta > 0. {
+                    this.commit_peek(id, ev.delta.ln_1p() / 0.003, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().w(relative(0.88)).h(relative(0.82)).when_some(image, |d, image| {
+                d.child(img(image).size_full().object_fit(ObjectFit::Contain))
+            }))
+            .child(div().text_color(c::text2()).child("Click or scroll to open · Move to dismiss"))
+            .with_animation(("peek", id as u64), Animation::new(std::time::Duration::from_millis(150)), |d, t| {
+                d.bg(with_alpha(c::sunken(), 0.96 * t)).opacity(0.65 + 0.35 * t)
+            })
+            .into_any_element()
+    }
+
     fn render_stage(&mut self, id: Option<AssetId>, cx: &mut Context<Self>) -> Div {
-        let mut stage = div().relative().flex_1().min_h_0().w_full().flex().items_center().justify_center();
+        let (zoom, pan) = if self.mode == Mode::Viewer {
+            (self.viewer_zoom, self.viewer_pan)
+        } else {
+            (1., point(px(0.), px(0.)))
+        };
+        let mut stage = div().relative().flex_1().min_h_0().w_full().flex().items_center().justify_center().overflow_hidden();
         if let Some(id) = id {
             if let Some((image, sharp)) = self.stage_image(id) {
-                stage = stage.child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain));
+                stage = stage.child(div().relative().flex_none()
+                    .w(relative(zoom)).h(relative(zoom)).left(pan.x).top(pan.y)
+                    .child(img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain)));
                 if !sharp {
                     stage = stage.child(
                         div().absolute().top(px(12.)).right(px(12.)).px_2().py_0p5().rounded(px(PILL)).bg(c::scrim()).text_size(px(11.)).text_color(c::text2()).child("loading full image…"),
@@ -326,7 +370,47 @@ impl ShoeboxApp {
 
     pub fn render_viewer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.cursor_id();
-        let stage = self.render_stage(id, cx);
+        let stage = self.render_stage(id, cx).id("zoom-stage")
+            .when(self.viewer_zoom > 1., |d| d.cursor(if self.viewer_drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                this.zoom_viewer(f32::from(ev.delta.pixel_delta(px(40.)).y), cx);
+                cx.stop_propagation();
+            }))
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.zoom_viewer(ev.delta.max(-0.99).ln_1p() / 0.003, cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if this.viewer_zoom > 1. {
+                    this.viewer_drag = Some(ev.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if let Some(from) = this.viewer_drag.take() {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        let bounds = window.viewport_size();
+                        let factor = (this.viewer_zoom - 1.) / 2.;
+                        let x = f32::from(bounds.width) * factor;
+                        let y = f32::from(bounds.height) * factor;
+                        this.viewer_pan = point(
+                            px(f32::from(this.viewer_pan.x + ev.position.x - from.x).clamp(-x, x)),
+                            px(f32::from(this.viewer_pan.y + ev.position.y - from.y).clamp(-y, y)),
+                        );
+                        this.viewer_drag = Some(ev.position);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                this.viewer_drag = None;
+                cx.notify();
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if this.viewer_drag.take().is_some() {
+                    cx.notify();
+                }
+            }));
         let d = self.detail.clone();
         let pos = self.cursor.map(|c| c + 1).unwrap_or(0);
 
@@ -354,6 +438,7 @@ impl ShoeboxApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.cursor = Some(ix);
                             this.selection = [this.items[ix].id].into();
+                            this.reset_viewer_transform();
                             this.refresh_detail();
                             this.load_viewer(cx);
                             cx.notify();
@@ -382,6 +467,11 @@ impl ShoeboxApp {
                     .border_color(c::border())
                     .child(pill("close-viewer", "← Back", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
                     .child(div().text_color(c::text2()).child(format!("{pos} / {}", self.items.len())))
+                    .child(chip("zoom-reset", format!("{:.0}%", self.viewer_zoom * 100.), self.viewer_zoom > 1.)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_viewer_transform();
+                            cx.notify();
+                        })))
                     .child(div().flex_1())
                     .when_some(d.clone().filter(|_| self.viewer_info), |b, d| b.child(div().text_color(c::text2()).child(Self::exif_line(&d))))
                     .child(div().flex_1())
@@ -408,7 +498,7 @@ impl ShoeboxApp {
                     .pb_3()
                     .text_size(px(11.))
                     .text_color(c::muted())
-                    .child("← → browse   ·   0–5 rate   ·   P pick   X reject   U unflag   ·   6–9 colour   ·   H histogram   ·   Esc back"),
+                    .child("← → browse   ·   Scroll to zoom   ·   Drag to pan   ·   Esc back"),
             )
     }
 
@@ -696,6 +786,12 @@ impl ShoeboxApp {
             }
             MenuKind::Source(id) => {
                 title = self.sources.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                let folder = FolderRef::root(id.clone());
+                item!("Add folder to collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                    this.menu = Some(Menu { kind: MenuKind::LinkFolder(folder.clone()), pos });
+                    cx.notify();
+                });
                 let (a, b, c2) = (id.clone(), id.clone(), id.clone());
                 item!("Rescan now", move |this: &mut Self, _cx: &mut Context<Self>| this.indexer.send(shoebox_index::Command::Scan(a.clone())));
                 item!("Locate folder… (moved / new drive letter)", move |this: &mut Self, cx: &mut Context<Self>| this.relink_source(b.clone(), cx));
@@ -706,7 +802,7 @@ impl ShoeboxApp {
                 });
             }
             MenuKind::LinkFolder(folder) => {
-                title = "Include folder and subfolders".into();
+                title = "Add folder to collection".into();
                 let f = folder.clone();
                 item!("＋ New collection…", move |this: &mut Self, cx: &mut Context<Self>| {
                     this.open_prompt(PromptKind::NewFolderCollection(f.clone()), "New collection", "", cx);
@@ -797,6 +893,7 @@ impl ShoeboxApp {
                 div()
                     .id(("menu-item", i))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_3()
                     .h(px(30.))

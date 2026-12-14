@@ -89,7 +89,8 @@ well; expect 20–30 KB for real photos.
   - filmstrip and EXIF line;
   - RGB and luma histogram with clipping percentages.
 - [x] RAW+JPEG: the grid shows the RAW, and the viewer decodes the JPEG sibling because it is faster.
-- [ ] 100 % zoom and pan in the viewer.
+- [x] Scroll or pinch to zoom the viewer preview; drag to pan, click the zoom percentage to reset.
+- [ ] Native-pixel zoom for images larger than the viewer preview.
 - [ ] Side-by-side compare mode (2-up).
 - [ ] Clipping overlay drawn on the image itself.
 
@@ -119,6 +120,8 @@ well; expect 20–30 KB for real photos.
 - [x] Custom collections include live folders, other custom collections, and individual photos, with per-photo exclusions.
 - [x] Existing shoots and sections migrate to collections; no separate shoot interface.
 - [x] Aspect-ratio-aware masonry in justified rows or staggered columns.
+- [x] Explorer-style folder tiles with photo covers, breadcrumbs, back/forward navigation, and right-click collection actions.
+- [x] Square mosaic tiles enlarge on hover. A longer hover opens a temporary preview that can be promoted to the viewer.
 - [x] People and things: person, animal, object, place or custom. Tag, untag and filter.
 - [x] Collections: manual, ephemeral (spree buckets) and smart (core only).
   An ephemeral collection can be kept as a permanent one.

@@ -50,6 +50,14 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
 - **Centre:** Desktop displays folder and collection tiles. Files opens a
   folder's immediate subfolders and photo gallery. Galleries offer justified
   rows and staggered columns, both rendering only the photos near the viewport.
+- **Folder browsing:** Single-click selects; double-click or Enter opens.
+  The address bar links to ancestors. Back and Forward work from the toolbar,
+  Alt+Left/Right, and horizontal scrolling. Right-click a folder to add it
+  recursively to a collection without changing files.
+- **Photo preview:** Square mosaic tiles grow slightly on hover. After about
+  650 ms, a temporary large preview opens; moving away dismisses it. Clicking,
+  scrolling, or pinching in the preview opens the persistent viewer. In the
+  viewer, zoom with scroll or pinch and drag with the hand cursor to pan.
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
