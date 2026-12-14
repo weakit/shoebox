@@ -14,7 +14,7 @@ Windows laptop, and it also runs on macOS and Linux.
   - include whole folders, other collections, or individual photos in a collection
   - exclude individual photos without moving or deleting them
   - switch between justified rows and staggered columns; tag people and things
-- **Cull:** ratings, pick and reject, colour labels, a histogram, and rich filters
+- **Cull:** ratings, colour labels, a histogram, and rich filters
   (EXIF ranges, camera and lens, colour, duplicates).
 - **Sprees:** swipe through a set of photos and sort them into buckets. Stop
   whenever you like and continue later. The buckets become collections.

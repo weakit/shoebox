@@ -35,7 +35,6 @@ pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<ShoeboxApp>) {
             ("02-selected", Box::new(|this, _, cx| {
                 this.click_item(3, Modifiers::default(), 1, cx);
                 this.rate(4, cx);
-                this.flag(shoebox_core::Flag::Pick, cx);
             })),
             ("03-filter-menu", Box::new(|this, _, cx| {
                 this.menu = Some(Menu { kind: MenuKind::AddFilter, pos: point(px(700.), px(110.)) });

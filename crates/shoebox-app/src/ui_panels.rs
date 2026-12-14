@@ -69,7 +69,7 @@ impl ShoeboxApp {
             body = body.child(row);
         }
 
-        // Rating, flag, label.
+        // Rating and labels.
         let mut stars = div().flex().items_center().gap_0p5();
         for r in 1..=5u8 {
             stars = stars.child(
@@ -108,20 +108,7 @@ impl ShoeboxApp {
                 .flex()
                 .flex_col()
                 .gap_2p5()
-                .child(div().flex().items_center().justify_between().child(stars).child(labels))
-                .child(
-                    div()
-                        .flex()
-                        .gap_1p5()
-                        .child(chip("pick", "⚑ Pick", d.flag == Flag::Pick).on_click(cx.listener(|this, _, _, cx| {
-                            let f = if this.detail.as_ref().map(|d| d.flag) == Some(Flag::Pick) { Flag::None } else { Flag::Pick };
-                            this.flag(f, cx)
-                        })))
-                        .child(chip("reject", "✕ Reject", d.flag == Flag::Reject).on_click(cx.listener(|this, _, _, cx| {
-                            let f = if this.detail.as_ref().map(|d| d.flag) == Some(Flag::Reject) { Flag::None } else { Flag::Reject };
-                            this.flag(f, cx)
-                        }))),
-                ),
+                .child(div().flex().items_center().justify_between().child(stars).child(labels)),
         );
 
         // Camera stats.
@@ -368,7 +355,7 @@ impl ShoeboxApp {
         parts.join("  ·  ")
     }
 
-    pub fn render_viewer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let id = self.cursor_id();
         let stage = self.render_stage(id, cx).id("zoom-stage")
             .when(self.viewer_zoom > 1., |d| d.cursor(if self.viewer_drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
@@ -417,8 +404,10 @@ impl ShoeboxApp {
         // Filmstrip around the cursor.
         let mut strip = div().flex().gap_1p5().justify_center().h(px(64.));
         if let Some(cur) = self.cursor {
-            let lo = cur.saturating_sub(6);
-            let hi = (cur + 7).min(self.items.len());
+            let pane_width = f32::from(window.viewport_size().width) - SIDEBAR_W - INSPECTOR_W - 24.;
+            let neighbors = ((pane_width / 66.).floor().max(1.) as usize / 2).min(6);
+            let lo = cur.saturating_sub(neighbors);
+            let hi = (cur + neighbors + 1).min(self.items.len());
             for ix in lo..hi {
                 let g = self.items[ix].clone();
                 let t = self.thumbs.get(g.id).or_else(|| self.thumbs.placeholder(g.id, g.thumbhash.as_deref()));
@@ -477,8 +466,6 @@ impl ShoeboxApp {
                     .child(div().flex_1())
                     .when_some(d.clone(), |b, d| {
                         b.child(div().text_color(c::star()).child("★".repeat(d.rating as usize)))
-                            .when(d.flag == Flag::Pick, |b| b.child(chip("vflag", "⚑ Pick", true)))
-                            .when(d.flag == Flag::Reject, |b| b.child(chip("vflag", "✕ Rejected", true)))
                     })
                     .child(chip("hist", "Histogram", self.viewer_hist).on_click(cx.listener(|this, _, _, cx| {
                         this.viewer_hist = !this.viewer_hist;
@@ -673,8 +660,6 @@ impl ShoeboxApp {
                 item!("★★★ and up", "rating", add_filter(Filter::MinRating(3)));
                 item!("★★★★★ only", "rating", add_filter(Filter::ExactRating(5)));
                 item!("Unrated", "rating", add_filter(Filter::ExactRating(0)));
-                item!("Picks", "flag", add_filter(Filter::Flag(Flag::Pick)));
-                item!("Unflagged", "flag", add_filter(Filter::Flag(Flag::None)));
                 item!("RAW files", "type", add_filter(Filter::Kind(AssetKind::Raw)));
                 item!("JPEG files", "type", add_filter(Filter::Kind(AssetKind::Jpeg)));
                 item!("Low light · ISO 1600+", "exposure", add_filter(Filter::Iso { min: Some(1600), max: None }));
@@ -787,6 +772,10 @@ impl ShoeboxApp {
             MenuKind::Source(id) => {
                 title = self.sources.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
                 let folder = FolderRef::root(id.clone());
+                let original = folder.clone();
+                item!("Explore as folder", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.set_view(View::Folder(original.clone()), cx);
+                });
                 item!("Add folder to collection…", move |this: &mut Self, cx: &mut Context<Self>| {
                     let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
                     this.menu = Some(Menu { kind: MenuKind::LinkFolder(folder.clone()), pos });
@@ -801,16 +790,37 @@ impl ShoeboxApp {
                     this.change_collection(cx, move |cat| cat.remove_source(&id));
                 });
             }
+            MenuKind::Desktop => {
+                title = "Desktop".into();
+                item!("Refresh", |this: &mut Self, cx: &mut Context<Self>| {
+                    this.indexer.send(shoebox_index::Command::ScanAll);
+                    this.reload_sidebar();
+                    this.requery(cx);
+                });
+                item!("Add folder…", |this: &mut Self, cx: &mut Context<Self>| this.add_folder(cx));
+                item!("Choose wallpaper…", |this: &mut Self, cx: &mut Context<Self>| this.choose_wallpaper(cx));
+                if self.desktop.wallpaper.is_some() {
+                    item!("Remove wallpaper", |this: &mut Self, cx: &mut Context<Self>| this.clear_wallpaper(cx));
+                }
+                item!("Sort by name", |this: &mut Self, _: &mut Context<Self>| this.desktop.arrange(false));
+                item!("Sort by photo count", |this: &mut Self, _: &mut Context<Self>| this.desktop.arrange(true));
+                item!(if self.desktop.compact { "Large icons" } else { "Compact icons" },
+                    |this: &mut Self, _: &mut Context<Self>| this.desktop.toggle_size());
+            }
             MenuKind::LinkFolder(folder) => {
-                title = "Add folder to collection".into();
+                title = "Folder".into();
+                let original = folder.clone();
+                item!("Explore as folder", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.set_view(View::Folder(original.clone()), cx);
+                });
                 let f = folder.clone();
-                item!("＋ New collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                item!("＋ Add to new collection…", move |this: &mut Self, cx: &mut Context<Self>| {
                     this.open_prompt(PromptKind::NewFolderCollection(f.clone()), "New collection", "", cx);
                 });
                 for col in self.collections.iter().filter(|c| c.kind == CollectionKind::Manual) {
                     let id = col.id;
                     let f = folder.clone();
-                    item!(col.name.clone(), move |this: &mut Self, cx: &mut Context<Self>| {
+                    item!(format!("Add to {}", col.name), move |this: &mut Self, cx: &mut Context<Self>| {
                         let folder = f.clone();
                         this.change_collection(cx, move |cat| cat.link_folder(id, &folder));
                     });

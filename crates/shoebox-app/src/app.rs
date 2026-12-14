@@ -15,8 +15,6 @@ pub enum View {
     Desktop,
     All,
     Unsorted,
-    Picks,
-    Rejects,
     Duplicates,
     Folder(FolderRef),
     Collection(i64),
@@ -53,6 +51,7 @@ pub enum MenuKind {
     AddFilter,
     Sort,
     LinkFolder(FolderRef),
+    Desktop,
     LinkCollection(i64),
     AddToCollection(Vec<AssetId>),
     Tag(Vec<AssetId>),
@@ -136,6 +135,7 @@ pub struct ShoeboxApp {
     pub folders: Vec<FolderTree>,
     pub collections: Vec<Collection>,
     pub collection_links: Vec<CollectionLink>,
+    folder_shortcuts: HashMap<FolderRef, i64>,
     pub sprees: Vec<Spree>,
     pub things: Vec<Thing>,
 
@@ -180,6 +180,7 @@ pub struct ShoeboxApp {
     pub viewer_info: bool,
     pub hover_photo: Option<AssetId>,
     pub selected_folder: Option<FolderRef>,
+    pub desktop: crate::desktop::Desktop,
     pub hover_timer: Option<Task<()>>,
     pub peek: Option<(AssetId, Point<Pixels>)>,
     pub viewer_zoom: f32,
@@ -229,6 +230,7 @@ impl ShoeboxApp {
             folders: vec![],
             collections: vec![],
             collection_links: vec![],
+            folder_shortcuts: HashMap::new(),
             sprees: vec![],
             things: vec![],
             view: View::Desktop,
@@ -268,6 +270,7 @@ impl ShoeboxApp {
             viewer_info: true,
             hover_photo: None,
             selected_folder: None,
+            desktop: crate::desktop::Desktop::default(),
             hover_timer: None,
             peek: None,
             viewer_zoom: 1.,
@@ -281,6 +284,7 @@ impl ShoeboxApp {
             paths,
         };
         app.reload_sidebar();
+        app.load_wallpaper(cx);
         app.requery(cx);
         #[cfg(feature = "snapshots")]
         if let Ok(dir) = std::env::var("SHOEBOX_DEMO") {
@@ -296,6 +300,7 @@ impl ShoeboxApp {
         self.source_counts = self.cat.source_counts().unwrap_or_default();
         self.collections = self.cat.collections().unwrap_or_default();
         self.collection_links = self.cat.collection_links().unwrap_or_default();
+        self.folder_shortcuts = crate::desktop::folder_shortcuts(&self.collections, &self.collection_links);
         self.sprees = self.cat.sprees().unwrap_or_default();
         self.things = self.cat.things().unwrap_or_default();
     }
@@ -308,8 +313,6 @@ impl ShoeboxApp {
             View::All => {}
             View::Desktop => q.filters.push(Filter::Ids(vec![])),
             View::Unsorted => q.filters.push(Filter::Unsorted),
-            View::Picks => q.filters.push(Filter::Flag(Flag::Pick)),
-            View::Rejects => q.filters.push(Filter::Flag(Flag::Reject)),
             View::Duplicates => q.filters.push(Filter::HasDuplicates),
             View::Folder(folder) => {
                 q.collapse_pairs = false;
@@ -401,9 +404,19 @@ impl ShoeboxApp {
         }
     }
 
+    pub fn folder_collection(&self, folder: &FolderRef) -> Option<i64> {
+        self.folder_shortcuts.get(folder).copied()
+    }
+
+    pub fn open_folder(&mut self, folder: FolderRef, cx: &mut Context<Self>) {
+        let view = self.folder_collection(&folder).map(View::Collection).unwrap_or(View::Folder(folder));
+        self.set_view(view, cx);
+    }
+
     fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
         self.selected_folder = None;
+        self.desktop.cancel_selection();
         self.hover_photo = None;
         self.peek = None;
         self.folders.clear();
@@ -701,19 +714,6 @@ impl ShoeboxApp {
         }
         let _ = self.cat.set_rating(&ids, r);
         self.refresh_items(&ids);
-        cx.notify();
-    }
-
-    pub fn flag(&mut self, f: Flag, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if ids.is_empty() {
-            return;
-        }
-        let _ = self.cat.set_flag(&ids, f);
-        self.refresh_items(&ids);
-        if matches!(self.view, View::Picks | View::Rejects) {
-            self.needs_requery = true;
-        }
         cx.notify();
     }
 
@@ -1099,9 +1099,6 @@ impl ShoeboxApp {
         }
         match key {
             "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap(), cx),
-            "p" => self.flag(Flag::Pick, cx),
-            "x" => self.flag(Flag::Reject, cx),
-            "u" => self.flag(Flag::None, cx),
             "6" => self.label(ColorLabel::Red, cx),
             "7" => self.label(ColorLabel::Yellow, cx),
             "8" => self.label(ColorLabel::Green, cx),
@@ -1115,6 +1112,9 @@ impl ShoeboxApp {
         let cmd = m.platform || m.control;
         if m.alt && matches!(key, "left" | "right") {
             self.navigate(key == "right", cx);
+            return;
+        }
+        if self.view == View::Desktop && self.desktop_key(key, m, window, cx) {
             return;
         }
         if self.culling_key(key, cmd, cx) {
@@ -1137,7 +1137,7 @@ impl ShoeboxApp {
             "end" => self.move_cursor(self.items.len() as isize, m.shift, cx),
             "enter" | "space" => {
                 if let Some(folder) = self.selected_folder.clone() {
-                    self.set_view(View::Folder(folder), cx);
+                    self.open_folder(folder, cx);
                 } else {
                     self.open_viewer(cx);
                 }

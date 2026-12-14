@@ -79,10 +79,10 @@ well; expect 20–30 KB for real photos.
 - [~] Custom title bar on macOS and Windows; Windows runtime verification pending.
 - [x] Virtualized masonry. Switch between Rows and Columns; resize with `-` / `+`.
 - [x] Thumbhash placeholders, then real thumbnails from a byte-budgeted LRU. GPU textures are released on eviction.
-- [x] Badges: rating, pick/reject, colour label, RAW or RAW+J.
+- [x] Badges: rating, colour label, RAW or RAW+J.
 - [x] Click, shift-click and cmd-click selection. Arrow-key navigation, Select all.
 - [x] Inspector: preview, palette (click it to filter by that colour), rating,
-  labels, flags, EXIF stats, tags, collections, and files (click to reveal in the file browser).
+  labels, EXIF stats, tags, collections, and files (click to reveal in the file browser).
 - [x] Full-screen viewer:
   - shows the thumb instantly, then the full image;
   - prefetches neighbours;
@@ -95,9 +95,9 @@ well; expect 20–30 KB for real photos.
 - [ ] Clipping overlay drawn on the image itself.
 
 ### Culling, filtering and sorting
-- [x] Ratings 0–5, Pick / Reject / Unflag, colour labels, with keyboard shortcuts.
+- [x] Ratings 0–5 and colour labels, with keyboard shortcuts.
 - [x] Filter chips:
-  - rating and flag
+  - rating
   - file type
   - ISO, aperture, focal length and shutter ranges
   - camera and lens
@@ -122,6 +122,9 @@ well; expect 20–30 KB for real photos.
 - [x] Aspect-ratio-aware masonry in justified rows or staggered columns.
 - [x] Explorer-style folder tiles with photo covers, breadcrumbs, back/forward navigation, and right-click collection actions.
 - [x] Square mosaic tiles enlarge on hover. A longer hover opens a temporary preview that can be promoted to the viewer.
+- [x] Viewer stays in the gallery pane, with photo details in the inspector and the dock intact.
+- [x] Desktop wallpaper selection, refresh, folder marquee selection, session-only icon arrangement, sort and icon-size controls.
+- [x] A single-folder collection appears as a photo stack with an Explore as folder context action.
 - [x] People and things: person, animal, object, place or custom. Tag, untag and filter.
 - [x] Collections: manual, ephemeral (spree buckets) and smart (core only).
   An ephemeral collection can be kept as a permanent one.

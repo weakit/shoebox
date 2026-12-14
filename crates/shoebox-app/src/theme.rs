@@ -66,10 +66,7 @@ pub mod c {
     // Status.
     pub fn green() -> Rgba { rgb(0x00c950) }
     pub fn green_text() -> Rgba { rgb(0x05df72) }
-    pub fn green_subtle() -> Rgba { rgb(0x23453d) }
     pub fn red() -> Rgba { rgb(0xfb2c36) }
-    pub fn red_text() -> Rgba { rgb(0xff6467) }
-    pub fn red_subtle() -> Rgba { rgb(0x462f39) }
     pub fn warning() -> Rgba { rgb(0xff9f23) }
     pub fn star() -> Rgba { rgb(0xffb900) }
 }

@@ -35,7 +35,8 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   uses native hit targets for dragging, minimizing, maximizing and closing.
   Linux keeps system decorations. Viewer and spree overlays begin below the bar.
 - **Left sidebar (256 px):**
-  - Library (Desktop, All, Not in a collection, Picks, Rejects, Duplicates)
+  - Dock shortcuts for Desktop, All Photos, and adding a source
+  - Library (Not in a collection, Duplicates)
   - Sprees, with progress
   - Collections
   - People & things
@@ -54,10 +55,18 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   The address bar links to ancestors. Back and Forward work from the toolbar,
   Alt+Left/Right, and horizontal scrolling. Right-click a folder to add it
   recursively to a collection without changing files.
+- **Desktop:** Right-click empty space for Refresh, wallpaper, sort order, and
+  icon size. Drag over empty space to select folders; drag selected folders to
+  rearrange them for the current session. This never moves originals.
+  A collection with just one folder link gets a photo-stack shortcut that
+  opens the collection. Right-click it and choose Explore as folder to browse
+  its original files.
 - **Photo preview:** Square mosaic tiles grow slightly on hover. After about
   650 ms, a temporary large preview opens; moving away dismisses it. Clicking,
   scrolling, or pinching in the preview opens the persistent viewer. In the
   viewer, zoom with scroll or pinch and drag with the hand cursor to pan.
+  Both previews stay inside the gallery pane. The navigation dock stays
+  in place, and the persistent viewer shows the photo's inspector beside it.
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
@@ -75,7 +84,8 @@ photo tiles stay still while scrolling.
 | Where | Keys |
 |---|---|
 | Grid | arrows (shift extends) · Space/Enter open · ⌘A · `/` or ⌘F search · Esc clears · `i` inspector · `-`/`+` zoom · Delete trash · ⌘N new collection from selection |
-| Grid and viewer | `0`–`5` rating · `P` pick · `X` reject · `U` unflag · `6` red · `7` yellow · `8` green · `9` blue |
+| Desktop | arrows move focus · Shift+arrows extend selection · Cmd/Ctrl+A select all folders · Enter open · Esc clear · F5 refresh · Shift+F10 context menu |
+| Grid and viewer | `0`–`5` rating · `6` red · `7` yellow · `8` green · `9` blue |
 | Viewer | ←/→ browse · `H` histogram · `I` EXIF line · Esc back |
 | Spree | bucket keys (←/→/↑ or 1–9) · ↓ or `S` skip · ↑ previous (when no bucket uses ↑) · Backspace or ⌘Z undo · Esc saves and exits |
 
