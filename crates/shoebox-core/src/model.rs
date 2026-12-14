@@ -171,8 +171,8 @@ pub struct AssetDetail {
     pub sharpness: Option<f64>,
     pub stage: IndexStage,
     pub files: Vec<FileLocation>,
-    pub shoots: Vec<(i64, String)>,
     pub things: Vec<Thing>,
+    /// Custom and spree collections this photo is in (directly or through a link).
     pub collections: Vec<(i64, String)>,
 }
 
@@ -181,6 +181,8 @@ pub struct FileLocation {
     pub file_id: i64,
     pub source_id: String,
     pub rel_path: String,
+    /// Folder collection the file lives in ('' = source root).
+    pub dir: String,
     pub file_name: String,
     pub abs_path: String,
     pub size: u64,
@@ -217,30 +219,6 @@ pub struct Analysis {
     pub height: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Shoot {
-    pub id: i64,
-    pub uid: String,
-    pub name: String,
-    pub notes: String,
-    pub client: String,
-    pub created_at: i64,
-    pub count: u32,
-    pub cover: Option<AssetId>,
-    pub start: Option<i64>,
-    pub end: Option<i64>,
-    pub sections: Vec<Section>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Section {
-    pub id: i64,
-    pub shoot_id: i64,
-    pub name: String,
-    pub position: i64,
-    pub count: u32,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Thing {
     pub id: i64,
@@ -261,6 +239,70 @@ pub struct Collection {
     pub created_at: i64,
     pub count: u32,
     pub cover: Option<AssetId>,
+}
+
+/// A folder collection: system-assigned from where files live, never edited.
+/// A photo in `C/A` belongs to the folder collections `A` and `C` (and the root).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FolderRef {
+    pub source_id: String,
+    /// '/'-separated path relative to the source root; '' is the root itself.
+    pub dir: String,
+}
+
+impl FolderRef {
+    pub fn new(source_id: impl Into<String>, dir: impl Into<String>) -> Self {
+        Self { source_id: source_id.into(), dir: dir.into() }
+    }
+
+    pub fn root(source_id: impl Into<String>) -> Self {
+        Self::new(source_id, "")
+    }
+
+    pub fn name(&self) -> &str {
+        self.dir.rsplit('/').next().unwrap_or("")
+    }
+
+    pub fn parent(&self) -> Option<FolderRef> {
+        if self.dir.is_empty() {
+            return None;
+        }
+        Some(FolderRef::new(self.source_id.clone(), self.dir.rsplit_once('/').map(|x| x.0).unwrap_or("")))
+    }
+
+    pub fn child(&self, name: &str) -> FolderRef {
+        if self.dir.is_empty() {
+            FolderRef::new(self.source_id.clone(), name)
+        } else {
+            FolderRef::new(self.source_id.clone(), format!("{}/{name}", self.dir))
+        }
+    }
+
+    /// Ancestors from the root down, excluding self.
+    pub fn ancestors(&self) -> Vec<FolderRef> {
+        let mut out = vec![];
+        let mut cur = self.parent();
+        while let Some(p) = cur {
+            cur = p.parent();
+            out.push(p);
+        }
+        out.reverse();
+        out
+    }
+}
+
+/// What a custom collection includes besides individual photos.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LinkTarget {
+    Folder(FolderRef),
+    Collection(i64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CollectionLink {
+    pub id: i64,
+    pub collection_id: i64,
+    pub target: LinkTarget,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,16 +348,6 @@ impl NewBucket {
     }
 }
 
-/// A suggested shoot found by clustering capture times.
-#[derive(Debug, Clone)]
-pub struct ShootSuggestion {
-    pub start: i64,
-    pub end: i64,
-    pub asset_ids: Vec<AssetId>,
-    pub cover: AssetId,
-    pub cameras: Vec<String>,
-}
-
 /// Counts for the sidebar and status bar.
 #[derive(Debug, Clone, Default)]
 pub struct LibraryStats {
@@ -324,6 +356,7 @@ pub struct LibraryStats {
     pub pending_thumbs: u64,
     pub pending_analysis: u64,
     pub failed: u64,
+    /// Photos not in any collection yet: what the desktop still shows.
     pub unsorted: u64,
     pub picks: u64,
     pub rejects: u64,

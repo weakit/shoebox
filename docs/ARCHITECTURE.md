@@ -4,7 +4,7 @@
 
 | Crate | What it owns | Depends on |
 |---|---|---|
-| `shoebox-core` | Catalog schema and migrations, domain types, `Query` → SQL, shoots, collections, sprees, HLC | `rusqlite` |
+| `shoebox-core` | Catalog schema and migrations, domain types, `Query` → SQL, folder trees, collections, sprees, masonry geometry, HLC | `rusqlite` |
 | `shoebox-index` | Scanning, metadata, decoding, thumbnails, analysis, background engine, file ops | core, image codecs, `rawler` |
 | `shoebox-app` | GPUI window, every screen, image caches, CLI flags (`--bench-index`, `--add-source`, `--data-dir`) | core, index, `gpui` |
 
@@ -100,13 +100,10 @@ and `deleted` (a tombstone).
 erDiagram
   sources ||--o{ files : contains
   assets ||--o{ files : "lives in"
-  shoots ||--o{ sections : has
-  shoots ||--o{ shoot_assets : ""
-  sections ||--o{ shoot_assets : ""
-  assets ||--o{ shoot_assets : ""
   things ||--o{ asset_things : ""
   assets ||--o{ asset_things : ""
   collections ||--o{ collection_items : ""
+  collections ||--o{ collection_links : includes
   sprees ||--o{ spree_items : "frozen list"
   sprees ||--o{ spree_buckets : ""
   spree_buckets ||--|| collections : "ephemeral"
@@ -114,6 +111,12 @@ erDiagram
 ```
 
 ## Queries
+
+Folder collections derive from `files.source_id` and `files.dir`. A folder
+collection includes descendants; Files displays its immediate children.
+`collection_items` records explicit inclusion and exclusion, `collection_links`
+links folders or other collections, and `collection_members` materializes their
+union minus exclusions for browsing and Desktop visibility.
 
 `Query { filters: Vec<Filter>, sort, descending, collapse_pairs }` compiles to a
 `WHERE` and an `ORDER BY` over `assets a`, with every value bound as a parameter.

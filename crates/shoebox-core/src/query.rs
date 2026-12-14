@@ -23,12 +23,14 @@ pub enum Filter {
     Flag(Flag),
     ColorLabel(ColorLabel),
     Kind(AssetKind),
-    Shoot(i64),
-    Section(i64),
-    /// Not in any shoot yet.
+    /// Not in any custom or spree collection yet (what the desktop shows).
     Unsorted,
     Thing(i64),
+    /// Resolved membership of a custom or spree collection.
     Collection(i64),
+    /// A folder collection. `recursive` includes every subfolder; otherwise only
+    /// photos directly inside it (the Explorer view).
+    Folder { source_id: String, dir: String, recursive: bool },
     Source(String),
     /// Only assets with at least one file on one of these (currently online) sources.
     OnSources(Vec<String>),
@@ -39,7 +41,7 @@ pub enum Filter {
     /// Has a near-duplicate (same dHash bucket) elsewhere in the library.
     HasDuplicates,
     MinSharpness(f64),
-    /// Free text over file name, camera, lens, shoot, section, thing and collection names.
+    /// Free text over file path, camera, lens, thing and collection names.
     Text(String),
     /// Explicit id list (used by sprees and selections).
     Ids(Vec<i64>),
@@ -72,11 +74,12 @@ impl Filter {
             Filter::Flag(Flag::None) => "Unflagged".into(),
             Filter::ColorLabel(c) => format!("Label: {c:?}"),
             Filter::Kind(k) => k.label().into(),
-            Filter::Shoot(_) => "Shoot".into(),
-            Filter::Section(_) => "Section".into(),
-            Filter::Unsorted => "Not in a shoot".into(),
+            Filter::Unsorted => "Not in a collection".into(),
             Filter::Thing(_) => "Thing".into(),
             Filter::Collection(_) => "Collection".into(),
+            Filter::Folder { dir, .. } => {
+                format!("Folder: {}", if dir.is_empty() { "/" } else { dir.rsplit('/').next().unwrap_or(dir) })
+            }
             Filter::Source(_) => "Source".into(),
             Filter::OnSources(_) => "Available here".into(),
             Filter::Hue { hue, .. } => format!("Colour {:.0}°", hue),
@@ -132,6 +135,22 @@ pub struct Query {
     pub descending: bool,
     /// When true, the JPEG of a RAW+JPEG pair is hidden (the RAW represents the shot).
     pub collapse_pairs: bool,
+}
+
+/// SQL that hides the JPEG half of a RAW+JPEG pair (the RAW represents the shot).
+pub fn collapse_pairs_clause() -> String {
+    format!(
+        "NOT (a.kind = {} AND a.pair_key IS NOT NULL AND EXISTS \
+         (SELECT 1 FROM assets r WHERE r.pair_key = a.pair_key AND r.kind = {} AND r.deleted = 0))",
+        AssetKind::Jpeg.to_i64(),
+        AssetKind::Raw.to_i64()
+    )
+}
+
+/// `col` is `dir` or a folder below it. `dir_ph` is a bound, non-empty dir.
+/// Uses substr rather than LIKE so `%` and `_` in folder names need no escaping.
+pub fn folder_prefix(col: &str, dir_ph: &str) -> String {
+    format!("({col} = {dir_ph} OR substr({col}, 1, length({dir_ph}) + 1) = {dir_ph} || '/')")
 }
 
 pub struct CompiledQuery {
@@ -240,22 +259,8 @@ impl Query {
                     let ph = p(&mut params, k.to_i64());
                     clauses.push(format!("a.kind = {ph}"));
                 }
-                Filter::Shoot(id) => {
-                    let ph = p(&mut params, *id);
-                    clauses.push(format!(
-                        "EXISTS (SELECT 1 FROM shoot_assets sa WHERE sa.asset_id = a.id AND sa.shoot_id = {ph})"
-                    ));
-                }
-                Filter::Section(id) => {
-                    let ph = p(&mut params, *id);
-                    clauses.push(format!(
-                        "EXISTS (SELECT 1 FROM shoot_assets sa WHERE sa.asset_id = a.id AND sa.section_id = {ph})"
-                    ));
-                }
                 Filter::Unsorted => clauses.push(
-                    "NOT EXISTS (SELECT 1 FROM shoot_assets sa JOIN shoots s ON s.id = sa.shoot_id \
-                     WHERE sa.asset_id = a.id AND s.deleted = 0)"
-                        .into(),
+                    "NOT EXISTS (SELECT 1 FROM collection_members m WHERE m.asset_id = a.id)".into(),
                 ),
                 Filter::Thing(id) => {
                     let ph = p(&mut params, *id);
@@ -266,7 +271,22 @@ impl Query {
                 Filter::Collection(id) => {
                     let ph = p(&mut params, *id);
                     clauses.push(format!(
-                        "EXISTS (SELECT 1 FROM collection_items ci WHERE ci.asset_id = a.id AND ci.collection_id = {ph})"
+                        "EXISTS (SELECT 1 FROM collection_members m WHERE m.asset_id = a.id AND m.collection_id = {ph})"
+                    ));
+                }
+                Filter::Folder { source_id, dir, recursive } => {
+                    let s = p(&mut params, source_id.clone());
+                    let d = p(&mut params, dir.clone());
+                    let dir_match = if !*recursive {
+                        format!("f.dir = {d}")
+                    } else if dir.is_empty() {
+                        format!("{d} = ''") // the root: every folder of the source
+                    } else {
+                        folder_prefix("f.dir", &d)
+                    };
+                    clauses.push(format!(
+                        "EXISTS (SELECT 1 FROM files f WHERE f.asset_id = a.id AND f.deleted = 0 \
+                         AND f.source_id = {s} AND {dir_match})"
                     ));
                 }
                 Filter::Source(id) => {
@@ -314,14 +334,10 @@ impl Query {
                         "(a.camera_model LIKE {ph} ESCAPE '\\' OR a.camera_make LIKE {ph} ESCAPE '\\' \
                          OR a.lens LIKE {ph} ESCAPE '\\' \
                          OR EXISTS (SELECT 1 FROM files f WHERE f.asset_id = a.id AND f.rel_path LIKE {ph} ESCAPE '\\') \
-                         OR EXISTS (SELECT 1 FROM shoot_assets sa JOIN shoots s ON s.id = sa.shoot_id \
-                                    WHERE sa.asset_id = a.id AND (s.name LIKE {ph} ESCAPE '\\' OR s.client LIKE {ph} ESCAPE '\\')) \
-                         OR EXISTS (SELECT 1 FROM shoot_assets sa JOIN sections se ON se.id = sa.section_id \
-                                    WHERE sa.asset_id = a.id AND se.name LIKE {ph} ESCAPE '\\') \
                          OR EXISTS (SELECT 1 FROM asset_things at JOIN things t ON t.id = at.thing_id \
                                     WHERE at.asset_id = a.id AND t.name LIKE {ph} ESCAPE '\\') \
-                         OR EXISTS (SELECT 1 FROM collection_items ci JOIN collections c ON c.id = ci.collection_id \
-                                    WHERE ci.asset_id = a.id AND c.name LIKE {ph} ESCAPE '\\'))"
+                         OR EXISTS (SELECT 1 FROM collection_members m JOIN collections c ON c.id = m.collection_id \
+                                    WHERE m.asset_id = a.id AND c.name LIKE {ph} ESCAPE '\\'))"
                     ));
                 }
                 Filter::Ids(ids) => {
@@ -337,13 +353,7 @@ impl Query {
         }
 
         if self.collapse_pairs {
-            // Hide the JPEG half of a RAW+JPEG pair.
-            clauses.push(format!(
-                "NOT (a.kind = {} AND a.pair_key IS NOT NULL AND EXISTS \
-                 (SELECT 1 FROM assets r WHERE r.pair_key = a.pair_key AND r.kind = {} AND r.deleted = 0))",
-                AssetKind::Jpeg.to_i64(),
-                AssetKind::Raw.to_i64()
-            ));
+            clauses.push(collapse_pairs_clause());
         }
 
         let dir = if self.descending { "DESC" } else { "ASC" };

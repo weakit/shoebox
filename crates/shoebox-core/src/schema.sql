@@ -1,4 +1,4 @@
--- Shoebox catalog schema, version 1.
+-- Shoebox catalog schema, version 2.
 --
 -- Every row that is synced across devices (M5) carries:
 --   hlc            hybrid logical clock of the last write (see hlc.rs)
@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS files (
     id            INTEGER PRIMARY KEY,
     asset_id      INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     source_id     TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-    rel_path      TEXT NOT NULL,
+    rel_path      TEXT NOT NULL,              -- '/'-separated, relative to the source root
+    dir           TEXT NOT NULL DEFAULT '',   -- parent folder of rel_path; '' = source root
     file_name     TEXT NOT NULL,
     ext           TEXT NOT NULL,
     size          INTEGER NOT NULL,
@@ -87,40 +88,7 @@ CREATE TABLE IF NOT EXISTS files (
     UNIQUE(source_id, rel_path)
 );
 CREATE INDEX IF NOT EXISTS files_asset ON files(asset_id);
-
--- A shoot: the photographer's unit of work. Sections subdivide it.
-CREATE TABLE IF NOT EXISTS shoots (
-    id            INTEGER PRIMARY KEY,
-    uid           TEXT NOT NULL UNIQUE,
-    name          TEXT NOT NULL,
-    notes         TEXT NOT NULL DEFAULT '',
-    client        TEXT NOT NULL DEFAULT '',
-    created_at    INTEGER NOT NULL,
-    hlc           INTEGER NOT NULL DEFAULT 0,
-    origin_device TEXT NOT NULL DEFAULT '',
-    deleted       INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS sections (
-    id            INTEGER PRIMARY KEY,
-    uid           TEXT NOT NULL UNIQUE,
-    shoot_id      INTEGER NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
-    name          TEXT NOT NULL,
-    position      INTEGER NOT NULL DEFAULT 0,
-    hlc           INTEGER NOT NULL DEFAULT 0,
-    origin_device TEXT NOT NULL DEFAULT '',
-    deleted       INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS shoot_assets (
-    shoot_id      INTEGER NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
-    asset_id      INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-    section_id    INTEGER REFERENCES sections(id) ON DELETE SET NULL,
-    hlc           INTEGER NOT NULL DEFAULT 0,
-    origin_device TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (shoot_id, asset_id)
-);
-CREATE INDEX IF NOT EXISTS shoot_assets_asset ON shoot_assets(asset_id);
+CREATE INDEX IF NOT EXISTS files_dir ON files(source_id, dir);
 
 -- Things: people, animals, objects, anything she wants to tag.
 CREATE TABLE IF NOT EXISTS things (
@@ -142,7 +110,12 @@ CREATE TABLE IF NOT EXISTS asset_things (
 );
 CREATE INDEX IF NOT EXISTS asset_things_thing ON asset_things(thing_id);
 
--- Collections: manual, ephemeral (spree buckets) or smart (saved query).
+-- Collections: manual (custom), ephemeral (spree buckets) or smart (saved query).
+-- Folder collections are not stored: every folder of every source is one,
+-- derived from files.dir. Custom collections combine rules:
+--   collection_items   individual photos, included or excluded
+--   collection_links   whole folder collections or other collections
+-- and their resolved membership is materialised in collection_members.
 CREATE TABLE IF NOT EXISTS collections (
     id              INTEGER PRIMARY KEY,
     uid             TEXT NOT NULL UNIQUE,
@@ -163,11 +136,37 @@ CREATE TABLE IF NOT EXISTS collection_items (
     collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
     asset_id      INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
     added_at      INTEGER NOT NULL,
+    excluded      INTEGER NOT NULL DEFAULT 0, -- 1 = keep this photo out even if a link brings it in
     hlc           INTEGER NOT NULL DEFAULT 0,
     origin_device TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (collection_id, asset_id)
 );
 CREATE INDEX IF NOT EXISTS collection_items_asset ON collection_items(asset_id);
+
+-- A collection includes a whole folder collection (source_id + dir, recursive)
+-- or another collection (child_id). Exactly one of the two is set.
+CREATE TABLE IF NOT EXISTS collection_links (
+    id            INTEGER PRIMARY KEY,
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    source_id     TEXT REFERENCES sources(id) ON DELETE CASCADE,
+    dir           TEXT,
+    child_id      INTEGER REFERENCES collections(id) ON DELETE CASCADE,
+    added_at      INTEGER NOT NULL,
+    hlc           INTEGER NOT NULL DEFAULT 0,
+    origin_device TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS collection_links_unique
+    ON collection_links(collection_id, coalesce(source_id, ''), coalesce(dir, ''), coalesce(child_id, 0));
+CREATE INDEX IF NOT EXISTS collection_links_child ON collection_links(child_id);
+
+-- Resolved membership of every manual and ephemeral collection. Derived from
+-- the two tables above (and files.dir), local only, rebuilt by rebuild_members().
+CREATE TABLE IF NOT EXISTS collection_members (
+    collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+    asset_id      INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    PRIMARY KEY (collection_id, asset_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS collection_members_asset ON collection_members(asset_id);
 
 -- Sprees: a frozen list of photos sorted one-by-one into buckets.
 CREATE TABLE IF NOT EXISTS sprees (

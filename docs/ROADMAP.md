@@ -15,7 +15,7 @@ a weak Windows laptop. It must also run on macOS and Linux.
   Shoebox indexes them; it never imports or moves them unless asked.
 - **The UI never blocks.** All indexing and decoding run on background threads.
 - **Fast on bad hardware:** quick scans, instant thumbnails and quick high-res viewing.
-- **Organisation that fits how she works:** shoots → sections, people and things,
+- **Organisation that fits how she works:** original folders, people and things,
   collections, and swipe-style sorting *sprees*.
 - **Easy and visual,** but a workhorse: keyboard-first culling, filtering and sorting.
 - **One app binary plus a local catalog** that syncs to the cloud and knows which
@@ -77,12 +77,12 @@ well; expect 20–30 KB for real photos.
 - [x] Restate-inspired dark GPUI theme with bundled Inter, layered slate surfaces, and rounded toolbars and inspector sections.
 - [x] Colourful Shoebox mark, pinned sidebar device card, and one-shot welcome and spree animations.
 - [~] Custom title bar on macOS and Windows; Windows runtime verification pending.
-- [x] Virtualized grid. Cells stretch to fill the row. Zoom with `-` / `+`.
+- [x] Virtualized masonry. Switch between Rows and Columns; resize with `-` / `+`.
 - [x] Thumbhash placeholders, then real thumbnails from a byte-budgeted LRU. GPU textures are released on eviction.
 - [x] Badges: rating, pick/reject, colour label, RAW or RAW+J.
 - [x] Click, shift-click and cmd-click selection. Arrow-key navigation, Select all.
 - [x] Inspector: preview, palette (click it to filter by that colour), rating,
-  labels, flags, EXIF stats, shoots, tags, collections, and files (click to reveal in the file browser).
+  labels, flags, EXIF stats, tags, collections, and files (click to reveal in the file browser).
 - [x] Full-screen viewer:
   - shows the thumb instantly, then the full image;
   - prefetches neighbours;
@@ -105,7 +105,6 @@ well; expect 20–30 KB for real photos.
   - "available on this computer"
 - [x] Free-text search over:
   - file path, camera and lens
-  - shoot, client and section names
   - people and things
   - collection names
 - [x] Sort by capture time, date added, file name, rating, sharpness, colour or size,
@@ -115,18 +114,19 @@ well; expect 20–30 KB for real photos.
 - [ ] Full-text search index (FTS5) for very large libraries.
 
 ### Organisation
-- [x] Shoots: create from a selection, rename, delete. Sections inside a shoot.
-- [x] Move photos into a section, which also adds them to the shoot.
-- [x] Suggested shoots, made by clustering capture-time gaps (default 3 h), each with a "Make shoot" button.
+- [x] Desktop shows source folders with unfiled photos; Files shows the full indexed hierarchy, including filed photos.
+- [x] Read-only folder collections include descendants. Opening a folder shows immediate subfolders and photos.
+- [x] Custom collections include live folders, other custom collections, and individual photos, with per-photo exclusions.
+- [x] Existing shoots and sections migrate to collections; no separate shoot interface.
+- [x] Aspect-ratio-aware masonry in justified rows or staggered columns.
 - [x] People and things: person, animal, object, place or custom. Tag, untag and filter.
 - [x] Collections: manual, ephemeral (spree buckets) and smart (core only).
   An ephemeral collection can be kept as a permanent one.
 - [x] Move to the OS trash after a confirmation. RAW+JPEG siblings and duplicate copies are included.
-- [ ] Drag and drop photos onto shoots and collections in the sidebar.
-- [ ] Shoot client and notes editor. The fields exist in the catalog.
+- [ ] Drag and drop photos onto collections in the sidebar.
 
 ### Sprees
-- [x] Create a spree from the current view, a selection, a shoot or a collection.
+- [x] Create a spree from the current photo view, a selection, or a collection.
 - [x] Bucket presets: swipe (Nope / Keep), three-way, and client delivery.
 - [x] Each bucket is backed by an ephemeral collection that fills live.
 - [x] Keys: arrows or number keys to sort, ↓ to skip, ↑ to go back, Backspace or ⌘Z to undo.

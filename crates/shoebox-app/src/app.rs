@@ -7,22 +7,20 @@ use gpui::{prelude::*, *};
 use shoebox_core::*;
 use shoebox_index::{Command, Config, Event, Indexer};
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
+    Desktop,
     All,
     Unsorted,
     Picks,
     Rejects,
     Duplicates,
-    Shoot { id: i64, section: Option<i64> },
+    Folder(FolderRef),
     Collection(i64),
     Thing(i64),
-    Source(String),
-    Suggestions,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,9 +33,7 @@ pub enum Mode {
 /// What a text prompt is for.
 #[derive(Clone, Debug)]
 pub enum PromptKind {
-    NewShoot { assets: Vec<AssetId> },
-    RenameShoot(i64),
-    NewSection { shoot: i64, assets: Vec<AssetId> },
+    NewFolderCollection(FolderRef),
     NewCollection { assets: Vec<AssetId> },
     RenameCollection(i64),
     KeepCollection(i64),
@@ -56,12 +52,12 @@ pub struct TextPrompt {
 pub enum MenuKind {
     AddFilter,
     Sort,
-    AddToShoot(Vec<AssetId>),
+    LinkFolder(FolderRef),
+    LinkCollection(i64),
     AddToCollection(Vec<AssetId>),
     Tag(Vec<AssetId>),
     NewSpree(Query),
     Source(String),
-    Shoot(i64),
     Collection(i64),
     Spree(i64),
 }
@@ -91,12 +87,11 @@ pub struct ShoeboxApp {
 
     pub sources: Vec<Source>,
     pub source_counts: HashMap<String, u64>,
-    pub shoots: Vec<Shoot>,
+    pub folders: Vec<FolderTree>,
     pub collections: Vec<Collection>,
+    pub collection_links: Vec<CollectionLink>,
     pub sprees: Vec<Spree>,
     pub things: Vec<Thing>,
-    pub expanded: HashSet<i64>,
-    pub suggestions: Vec<ShootSuggestion>,
 
     pub view: View,
     pub filters: Vec<Filter>,
@@ -116,11 +111,12 @@ pub struct ShoeboxApp {
     pub cursor: Option<usize>,
     anchor: Option<usize>,
     pub cell: f32,
-    /// Actual cell size after stretching to the available width.
-    pub cell_px: f32,
-    pub cols: usize,
-    pub scroll: UniformListScrollHandle,
-    pub visible_rows: Range<usize>,
+    pub masonry: Masonry,
+    pub rects: Vec<Rect>,
+    pub layout_height: f32,
+    pub max_tile_height: f32,
+    pub layout_key: Option<(Masonry, f32, f32)>,
+    pub scroll: ScrollHandle,
     sent_priority: Vec<AssetId>,
     pub detail: Option<AssetDetail>,
     pub show_inspector: bool,
@@ -174,13 +170,12 @@ impl ShoeboxApp {
             scanning: HashMap::new(),
             sources: vec![],
             source_counts: HashMap::new(),
-            shoots: vec![],
+            folders: vec![],
             collections: vec![],
+            collection_links: vec![],
             sprees: vec![],
             things: vec![],
-            expanded: HashSet::new(),
-            suggestions: vec![],
-            view: View::All,
+            view: View::Desktop,
             filters: vec![],
             search: String::new(),
             search_focused: false,
@@ -196,10 +191,12 @@ impl ShoeboxApp {
             cursor: None,
             anchor: None,
             cell: 168.,
-            cell_px: 168.,
-            cols: 5,
-            scroll: UniformListScrollHandle::new(),
-            visible_rows: 0..0,
+            masonry: Masonry::Rows,
+            rects: vec![],
+            layout_height: 0.,
+            max_tile_height: 0.,
+            layout_key: None,
+            scroll: ScrollHandle::new(),
             sent_priority: vec![],
             detail: None,
             show_inspector: true,
@@ -231,8 +228,8 @@ impl ShoeboxApp {
     pub fn reload_sidebar(&mut self) {
         self.sources = self.cat.sources().unwrap_or_default();
         self.source_counts = self.cat.source_counts().unwrap_or_default();
-        self.shoots = self.cat.shoots().unwrap_or_default();
         self.collections = self.cat.collections().unwrap_or_default();
+        self.collection_links = self.cat.collection_links().unwrap_or_default();
         self.sprees = self.cat.sprees().unwrap_or_default();
         self.things = self.cat.things().unwrap_or_default();
     }
@@ -242,15 +239,18 @@ impl ShoeboxApp {
         q.sort = self.sort;
         q.descending = self.descending;
         match &self.view {
-            View::All | View::Suggestions => {}
+            View::All => {}
+            View::Desktop => q.filters.push(Filter::Ids(vec![])),
             View::Unsorted => q.filters.push(Filter::Unsorted),
             View::Picks => q.filters.push(Filter::Flag(Flag::Pick)),
             View::Rejects => q.filters.push(Filter::Flag(Flag::Reject)),
             View::Duplicates => q.filters.push(Filter::HasDuplicates),
-            View::Shoot { id, section } => {
-                q.filters.push(match section {
-                    Some(s) => Filter::Section(*s),
-                    None => Filter::Shoot(*id),
+            View::Folder(folder) => {
+                q.collapse_pairs = false;
+                q.filters.push(Filter::Folder {
+                    source_id: folder.source_id.clone(),
+                    dir: folder.dir.clone(),
+                    recursive: false,
                 });
             }
             View::Collection(id) => match self.cat.collection_query(*id).ok().flatten() {
@@ -258,7 +258,6 @@ impl ShoeboxApp {
                 None => q.filters.push(Filter::Collection(*id)),
             },
             View::Thing(id) => q.filters.push(Filter::Thing(*id)),
-            View::Source(id) => q.filters.push(Filter::Source(id.clone())),
         }
         q.filters.extend(self.filters.iter().cloned());
         let s = self.search.trim();
@@ -276,10 +275,17 @@ impl ShoeboxApp {
         self.needs_requery = false;
         self.last_requery = Instant::now();
         let q = self.current_query();
+        let sources = match &self.view {
+            View::Folder(folder) => vec![folder.source_id.clone()],
+            View::Desktop => self.sources.iter().map(|s| s.id.clone()).collect(),
+            _ => vec![],
+        };
         let path = self.paths.catalog.clone();
         let dev = self.paths.device_id.clone();
         let task = cx.background_executor().spawn(async move {
-            Catalog::open(&path, &dev).and_then(|c| c.query_grid(&q))
+            let c = Catalog::open(&path, &dev)?;
+            let tree = sources.iter().map(|id| c.folder_tree(id)).collect::<anyhow::Result<Vec<_>>>()?;
+            anyhow::Ok((c.query_grid(&q)?, tree))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -289,7 +295,10 @@ impl ShoeboxApp {
                 }
                 this.loading = false;
                 match result {
-                    Ok(items) => this.set_items(items),
+                    Ok((items, tree)) => {
+                        this.set_items(items);
+                        this.folders = tree;
+                    }
                     Err(e) => this.toast(format!("Query failed: {e}")),
                 }
                 cx.notify();
@@ -301,25 +310,27 @@ impl ShoeboxApp {
 
     fn set_items(&mut self, items: Vec<GridItem>) {
         let cursor_id = self.cursor.and_then(|i| self.items.get(i)).map(|g| g.id);
+        let anchor_id = self.anchor.and_then(|i| self.items.get(i)).map(|g| g.id);
         self.items = items;
+        self.layout_key = None;
         self.index_of = self.items.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
         self.selection.retain(|id| self.index_of.contains_key(id));
         self.cursor = cursor_id.and_then(|id| self.index_of.get(&id).copied());
-        if self.cursor.is_none() && !self.items.is_empty() && self.mode == Mode::Browse {
-            self.anchor = None;
-        }
+        self.anchor = anchor_id.and_then(|id| self.index_of.get(&id).copied());
     }
 
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.view = view;
+        self.folders.clear();
+        self.items.clear();
+        self.layout_key = None;
+        self.index_of.clear();
         self.selection.clear();
         self.cursor = None;
+        self.anchor = None;
         self.detail = None;
         self.menu = None;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        if self.view == View::Suggestions {
-            self.suggestions = self.cat.suggest_shoots(3 * 3600 * 1000, 3).unwrap_or_default();
-        }
+        self.scroll.set_offset(point(px(0.), px(0.)));
         self.requery(cx);
         cx.notify();
     }
@@ -333,6 +344,9 @@ impl ShoeboxApp {
         if let Ok(rows) = self.cat.grid_items(ids) {
             for r in rows {
                 if let Some(&i) = self.index_of.get(&r.id) {
+                    if (self.items[i].width, self.items[i].height) != (r.width, r.height) {
+                        self.layout_key = None;
+                    }
                     self.items[i] = r;
                 }
             }
@@ -342,6 +356,33 @@ impl ShoeboxApp {
 
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn change_collection(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&Catalog) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let path = self.paths.catalog.clone();
+        let device = self.paths.device_id.clone();
+        let task = cx.background_executor().spawn(async move {
+            let catalog = Catalog::open(&path, &device)?;
+            change(&catalog)?;
+            catalog.rebuild_members()?;
+            anyhow::Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    this.toast(format!("Could not update collection: {error}"));
+                }
+                this.reload_sidebar();
+                this.refresh_detail();
+                this.requery(cx);
+                cx.notify();
+            });
+        }).detach();
     }
 
     // ------------------------------------------------------------ background tick
@@ -414,12 +455,8 @@ impl ShoeboxApp {
         }
     }
 
-    /// Called from the grid renderer with the rows currently on screen.
-    pub fn on_visible(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
-        self.visible_rows = rows.clone();
-        let start = rows.start * self.cols;
-        let end = ((rows.end + 1) * self.cols).min(self.items.len());
-        let ids: Vec<AssetId> = self.items.get(start..end).unwrap_or(&[]).iter()
+    pub fn on_visible(&mut self, visible: &[usize], cx: &mut Context<Self>) {
+        let ids: Vec<AssetId> = visible.iter().filter_map(|&i| self.items.get(i))
             .filter(|g| g.stage != IndexStage::Analysed)
             .map(|g| g.id)
             .collect();
@@ -560,7 +597,7 @@ impl ShoeboxApp {
             self.anchor = Some(next);
         }
         self.cursor = Some(next);
-        self.scroll.scroll_to_item(next / self.cols.max(1), ScrollStrategy::Center);
+        self.scroll_to_photo(next);
         self.refresh_detail();
         if self.mode == Mode::Viewer {
             self.load_viewer(cx);
@@ -665,14 +702,13 @@ impl ShoeboxApp {
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
         if let Mode::Spree(_) = self.mode {
             self.spree = None;
-            self.reload_sidebar();
-            self.requery(cx);
+            self.change_collection(cx, |_| Ok(()));
         }
         self.mode = Mode::Browse;
         self.viewer = None;
         self.viewer_loading = None;
         if let Some(c) = self.cursor {
-            self.scroll.scroll_to_item(c / self.cols.max(1), ScrollStrategy::Center);
+            self.scroll_to_photo(c);
         }
         cx.notify();
     }
@@ -862,27 +898,17 @@ impl ShoeboxApp {
         let name = name.to_string();
         {
             match kind {
-                PromptKind::NewShoot { assets } => {
-                    let id = self.cat.create_shoot_from(&name, &assets)?;
-                    self.expanded.insert(id);
-                    self.toast(format!("Shoot “{name}” created with {} photos", assets.len()));
-                }
-                PromptKind::RenameShoot(id) => {
-                    let s = self.shoots.iter().find(|s| s.id == id);
-                    let (client, notes) = s.map(|s| (s.client.clone(), s.notes.clone())).unwrap_or_default();
-                    self.cat.update_shoot(id, &name, &client, &notes)?;
-                }
-                PromptKind::NewSection { shoot, assets } => {
-                    let sec = self.cat.create_section(shoot, &name)?;
-                    if !assets.is_empty() {
-                        self.cat.set_section(sec, &assets)?;
-                    }
-                    self.expanded.insert(shoot);
+                PromptKind::NewFolderCollection(folder) => {
+                    self.change_collection(cx, move |catalog| {
+                        let id = catalog.create_collection(&name, CollectionKind::Manual, None)?;
+                        catalog.link_folder(id, &folder)
+                    });
                 }
                 PromptKind::NewCollection { assets } => {
-                    let id = self.cat.create_collection(&name, CollectionKind::Manual, None)?;
-                    self.cat.add_to_collection(id, &assets)?;
-                    self.toast(format!("Collection “{name}” created"));
+                    self.change_collection(cx, move |catalog| {
+                        let id = catalog.create_collection(&name, CollectionKind::Manual, None)?;
+                        catalog.add_to_collection(id, &assets)
+                    });
                 }
                 PromptKind::RenameCollection(id) => self.cat.rename_collection(id, &name)?,
                 PromptKind::KeepCollection(id) => self.cat.promote_collection(id, &name)?,
@@ -991,12 +1017,19 @@ impl ShoeboxApp {
         if self.culling_key(key, cmd, cx) {
             return;
         }
-        let cols = self.cols.max(1) as isize;
         match key {
             "left" => self.move_cursor(-1, m.shift, cx),
             "right" => self.move_cursor(1, m.shift, cx),
-            "up" => self.move_cursor(-cols, m.shift, cx),
-            "down" => self.move_cursor(cols, m.shift, cx),
+            "up" | "down" => {
+                let dir = if key == "up" { layout::Dir::Up } else { layout::Dir::Down };
+                if let Some(current) = self.cursor {
+                    if let Some(next) = layout::neighbor(&self.rects, current, dir) {
+                        self.move_cursor(next as isize - current as isize, m.shift, cx);
+                    }
+                } else {
+                    self.move_cursor(0, m.shift, cx);
+                }
+            }
             "home" => self.move_cursor(-(self.items.len() as isize), m.shift, cx),
             "end" => self.move_cursor(self.items.len() as isize, m.shift, cx),
             "enter" | "space" => self.open_viewer(cx),
@@ -1031,13 +1064,7 @@ impl ShoeboxApp {
             "backspace" | "delete" => self.trash_selected(window, cx),
             "n" if cmd => {
                 let ids = self.selected_ids();
-                let name = ids
-                    .first()
-                    .and_then(|i| self.index_of.get(i))
-                    .and_then(|i| self.items[*i].taken_at)
-                    .map(crate::theme::fmt_date)
-                    .unwrap_or_else(|| "New shoot".into());
-                self.open_prompt(PromptKind::NewShoot { assets: ids }, "New shoot", &name, cx);
+                self.open_prompt(PromptKind::NewCollection { assets: ids }, "New collection", "", cx);
             }
             _ => {}
         }
@@ -1046,6 +1073,17 @@ impl ShoeboxApp {
     pub fn zoom_grid(&mut self, f: f32, cx: &mut Context<Self>) {
         self.cell = (self.cell * f).clamp(96., 420.);
         cx.notify();
+    }
+
+    fn scroll_to_photo(&self, index: usize) {
+        if let Some(rect) = self.rects.get(index) {
+            let height = f32::from(self.scroll.bounds().size.height);
+            let top = -f32::from(self.scroll.offset().y);
+            if rect.y < top || rect.bottom() > top + height {
+                let target = (rect.cy() - height / 2.).clamp(0., (self.layout_height - height).max(0.));
+                self.scroll.set_offset(point(px(0.), px(-target)));
+            }
+        }
     }
 
     fn on_viewer_key(&mut self, key: &str, m: Modifiers, _window: &mut Window, cx: &mut Context<Self>) {

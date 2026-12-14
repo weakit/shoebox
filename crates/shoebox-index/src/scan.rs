@@ -85,6 +85,9 @@ pub fn scan_source(
     progress(seen.len());
     if !cancelled() {
         cat.prune_missing(source_id, &seen)?;
+        if !cat.collection_links()?.is_empty() {
+            cat.rebuild_members()?;
+        }
         cat.mark_scanned(source_id)?;
     }
     Ok(total)

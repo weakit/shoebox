@@ -9,10 +9,11 @@ Windows laptop, and it also runs on macOS and Linux.
 - **Fast:** a quick metadata pass, thumbhash placeholders, DCT-scaled JPEG
   decoding, and embedded previews for RAW files.
 - **Organise:**
-  - shoots, with sections inside them
-  - people and things
-  - collections
-  - suggested shoots built from capture-time gaps
+  - start on Desktop with folders that still have unfiled photos
+  - use Files to browse the original folder tree, including filed photos
+  - include whole folders, other collections, or individual photos in a collection
+  - exclude individual photos without moving or deleting them
+  - switch between justified rows and staggered columns; tag people and things
 - **Cull:** ratings, pick and reject, colour labels, a histogram, and rich filters
   (EXIF ranges, camera and lens, colour, duplicates).
 - **Sprees:** swipe through a set of photos and sort them into buckets. Stop

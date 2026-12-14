@@ -1,4 +1,3 @@
-use crate::catalog::cluster_by_time;
 use crate::*;
 
 fn cat() -> Catalog {
@@ -77,10 +76,13 @@ fn duplicate_content_merges_into_one_asset() {
     let work = c.pending(IndexStage::Discovered, &online, &[], 10).unwrap();
     assert_eq!(work.len(), 2);
     let a = c.apply_metadata(work[0].asset_id, &meta("same", 0)).unwrap();
+    let collection = c.create_collection("Keep", CollectionKind::Manual, None).unwrap();
+    c.add_to_collection(collection, &[work[1].asset_id]).unwrap();
     let b = c.apply_metadata(work[1].asset_id, &meta("same", 0)).unwrap();
     assert_eq!(a, b);
     assert_eq!(c.stats().unwrap().total, 1);
     assert_eq!(c.files_of(a).unwrap().len(), 2);
+    assert_eq!(c.query_ids(&Query::new().with(Filter::Collection(collection))).unwrap(), [a]);
 }
 
 #[test]
@@ -176,26 +178,178 @@ fn thumbhash_and_analysis_stored() {
     assert_eq!(c.query_ids(&Query::new().with(Filter::Hue { hue: 350.0, tolerance: 15.0 })).unwrap().len(), 1);
 }
 
-#[test]
-fn shoots_sections_and_suggestions() {
-    let c = cat();
-    let (_s, ids) = seed(&c, 6);
-    // Two bursts: 0..3 at 0-2s, then move 3..6 far away in time.
-    for (i, id) in ids.iter().enumerate().skip(3) {
-        c.conn().execute("UPDATE assets SET taken_at = ?2 WHERE id = ?1", rusqlite::params![id, 10_000_000 + i as i64]).unwrap();
+/// Files at the given '/'-paths on one source, indexed to the metadata stage.
+/// Returns asset ids in path order.
+fn seed_paths(c: &Catalog, paths: &[&str]) -> (Source, Vec<AssetId>) {
+    let s = c.add_source("Card", "/tmp/card", true).unwrap();
+    let files: Vec<_> = paths
+        .iter()
+        .map(|p| DiscoveredFile {
+            rel_path: p.to_string(),
+            file_name: p.rsplit('/').next().unwrap().into(),
+            ext: "jpg".into(),
+            kind: AssetKind::Jpeg,
+            size: 1000,
+            mtime: 1,
+        })
+        .collect();
+    c.upsert_discovered(&s.id, &files).unwrap();
+    let mut ids = vec![];
+    for p in paths {
+        let id: i64 = c
+            .conn()
+            .query_row("SELECT asset_id FROM files WHERE rel_path = ?1", [p], |r| r.get(0))
+            .unwrap();
+        c.apply_metadata(id, &meta(&format!("h-{p}"), ids.len() as i64)).unwrap();
+        ids.push(id);
     }
-    let sug = c.suggest_shoots(3_600_000, 2).unwrap();
-    assert_eq!(sug.len(), 2);
-    let shoot = c.create_shoot_from("Wedding", &sug[1].asset_ids).unwrap();
-    let sec = c.create_section(shoot, "Ceremony").unwrap();
-    c.set_section(sec, &ids[0..2]).unwrap();
-    let shoots = c.shoots().unwrap();
-    assert_eq!(shoots[0].count, 3);
-    assert_eq!(shoots[0].sections[0].count, 2);
-    assert_eq!(c.query_ids(&Query::new().with(Filter::Section(sec))).unwrap().len(), 2);
-    assert_eq!(c.query_ids(&Query::new().with(Filter::Unsorted)).unwrap().len(), 3);
-    assert_eq!(c.suggest_shoots(3_600_000, 2).unwrap().len(), 1);
-    assert_eq!(c.query_ids(&Query::new().with(Filter::Text("wedd".into()))).unwrap().len(), 3);
+    (s, ids)
+}
+
+fn count(c: &Catalog, f: Filter) -> usize {
+    c.query_ids(&Query::new().with(f)).unwrap().len()
+}
+
+#[test]
+fn files_know_their_folder() {
+    assert_eq!(dir_of("C/A/x.jpg"), "C/A");
+    assert_eq!(dir_of("x.jpg"), "");
+    let c = cat();
+    let (s, ids) = seed_paths(&c, &["C/A/x.jpg", "top.jpg"]);
+    let d = c.asset_detail(ids[0]).unwrap().unwrap();
+    assert_eq!(d.files[0].dir, "C/A");
+    assert_eq!(c.asset_detail(ids[1]).unwrap().unwrap().files[0].dir, "");
+    assert_eq!(c.folder_assets(&FolderRef::root(&s.id)).unwrap().len(), 2);
+}
+
+#[test]
+fn folder_collections_are_recursive() {
+    let c = cat();
+    let (s, _) = seed_paths(&c, &["C/A/1.jpg", "C/A/2.jpg", "C/B/3.jpg", "C/4.jpg", "C2/5.jpg", "6.jpg"]);
+    let f = |dir: &str, recursive| Filter::Folder { source_id: s.id.clone(), dir: dir.into(), recursive };
+    // A photo in C/A belongs to folder A and folder C.
+    assert_eq!(count(&c, f("C/A", true)), 2);
+    assert_eq!(count(&c, f("C", true)), 4);
+    // Explorer view: only what is directly inside.
+    assert_eq!(count(&c, f("C", false)), 1);
+    assert_eq!(count(&c, f("", false)), 1);
+    assert_eq!(count(&c, f("", true)), 6);
+    // "C" is not a prefix match for "C2".
+    assert_eq!(c.folder_assets(&FolderRef::new(&s.id, "C")).unwrap().len(), 4);
+}
+
+#[test]
+fn custom_collections_combine_folders_collections_and_photos() {
+    let c = cat();
+    let (s, ids) = seed_paths(&c, &["C/A/1.jpg", "C/A/2.jpg", "C/B/3.jpg", "C/4.jpg", "D/5.jpg", "D/6.jpg"]);
+    let wedding = c.create_collection("Wedding", CollectionKind::Manual, None).unwrap();
+    c.link_folder(wedding, &FolderRef::new(&s.id, "C")).unwrap();
+    c.rebuild_members().unwrap();
+    assert_eq!(count(&c, Filter::Collection(wedding)), 4);
+
+    // Excluding a photo keeps it out even though its folder is included.
+    c.remove_from_collection(wedding, &ids[1..2]).unwrap();
+    c.rebuild_members().unwrap();
+    assert_eq!(count(&c, Filter::Collection(wedding)), 3);
+    // Adding it back undoes the exclusion.
+    c.add_to_collection(wedding, &ids[1..2]).unwrap();
+    c.rebuild_members().unwrap();
+    assert_eq!(count(&c, Filter::Collection(wedding)), 4);
+    c.remove_from_collection(wedding, &ids[1..2]).unwrap();
+
+    // A collection of collections, plus a single photo.
+    let year = c.create_collection("2024", CollectionKind::Manual, None).unwrap();
+    c.link_collection(year, wedding).unwrap();
+    c.add_to_collection(year, &ids[4..5]).unwrap();
+    c.rebuild_members().unwrap();
+    assert_eq!(count(&c, Filter::Collection(year)), 4);
+    // The child's exclusion applies inside the parent too.
+    assert!(!c.query_ids(&Query::new().with(Filter::Collection(year))).unwrap().contains(&ids[1]));
+
+    // No cycles.
+    assert!(c.link_collection(wedding, year).is_err());
+    assert!(c.link_collection(year, year).is_err());
+
+    // Unsorted = in no collection: the excluded photo and D/6.
+    let unsorted = c.query_ids(&Query::new().with(Filter::Unsorted)).unwrap();
+    assert_eq!(unsorted.len(), 2);
+    assert!(unsorted.contains(&ids[1]) && unsorted.contains(&ids[5]));
+    assert_eq!(c.stats().unwrap().unsorted, 2);
+
+    // Links are listed and can be removed.
+    let links = c.collection_links().unwrap();
+    assert_eq!(links.len(), 2);
+    let folder_link = links.iter().find(|l| l.collection_id == wedding).unwrap();
+    assert_eq!(folder_link.target, LinkTarget::Folder(FolderRef::new(&s.id, "C")));
+    c.unlink(folder_link.id).unwrap();
+    c.rebuild_members().unwrap();
+    // Without the folder only its own photo rule is left, and that one is an exclusion.
+    assert_eq!(count(&c, Filter::Collection(wedding)), 0);
+    // Deleting a collection removes it from its parents.
+    c.delete_collection(wedding).unwrap();
+    c.rebuild_members().unwrap();
+    assert_eq!(count(&c, Filter::Collection(year)), 1);
+    assert!(c.collection_links().unwrap().is_empty());
+}
+
+#[test]
+fn folder_tree_counts_unsorted() {
+    let c = cat();
+    let (s, ids) = seed_paths(&c, &["C/A/1.jpg", "C/A/2.jpg", "C/B/3.jpg", "D/4.jpg"]);
+    let col = c.create_collection("Picks", CollectionKind::Manual, None).unwrap();
+    c.add_to_collection(col, &ids[0..2]).unwrap();
+    let t = c.folder_tree(&s.id).unwrap();
+    assert_eq!(t.root().total, 4);
+    assert_eq!(t.root().unsorted, 2);
+    assert_eq!(t.get("C/A").unwrap().unsorted, 0);
+    let visible: Vec<_> = t.children("C", true).iter().map(|n| n.name.clone()).collect();
+    assert_eq!(visible, ["B"]);
+}
+
+#[test]
+fn migrates_v1_shoots_to_collections() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("shoebox.db");
+    {
+        let conn = rusqlite::Connection::open(&p).unwrap();
+        conn.execute_batch(include_str!("schema_v1.sql")).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO sources (id, name, device_id, root_path, added_at) VALUES ('s', 'Card', 'dev-a', '/tmp', 0);
+             INSERT INTO assets (id, added_at) VALUES (1, 0), (2, 0), (3, 0);
+             INSERT INTO files (asset_id, source_id, rel_path, file_name, ext, size, mtime) VALUES
+               (1, 's', 'DCIM/100/a.jpg', 'a.jpg', 'jpg', 1, 1),
+               (2, 's', 'DCIM/100/b.jpg', 'b.jpg', 'jpg', 1, 1),
+               (3, 's', 'c.jpg', 'c.jpg', 'jpg', 1, 1);
+             INSERT INTO shoots (id, uid, name, created_at) VALUES (1, 'u-shoot', 'Wedding', 0);
+             INSERT INTO sections (id, uid, shoot_id, name) VALUES (1, 'u-sec', 1, 'Ceremony');
+             INSERT INTO shoot_assets (shoot_id, asset_id, section_id) VALUES (1, 1, 1), (1, 2, NULL);",
+        )
+        .unwrap();
+    }
+    let c = Catalog::open(&p, "dev-a").unwrap();
+    let dirs: Vec<String> = c
+        .conn()
+        .prepare("SELECT dir FROM files ORDER BY asset_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(dirs, ["DCIM/100", "DCIM/100", ""]);
+    let cols = c.collections().unwrap();
+    let wedding = cols.iter().find(|x| x.name == "Wedding").unwrap();
+    let ceremony = cols.iter().find(|x| x.name == "Wedding › Ceremony").unwrap();
+    assert_eq!(wedding.count, 2);
+    assert_eq!(ceremony.count, 1);
+    assert_eq!(c.collection_links().unwrap()[0].target, LinkTarget::Collection(ceremony.id));
+    let has_shoots: i64 = c
+        .conn()
+        .query_row("SELECT count(*) FROM sqlite_master WHERE name = 'shoots'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(has_shoots, 0);
+    drop(c);
+    Catalog::open(&p, "dev-a").unwrap(); // opening again is a no-op
 }
 
 #[test]
@@ -296,14 +450,4 @@ fn forget_assets_hides_them() {
     c.forget_assets(&ids[..1]).unwrap();
     assert_eq!(c.query_ids(&Query::new()).unwrap().len(), 2);
     assert_eq!(c.stats().unwrap().total, 2);
-}
-
-#[test]
-fn cluster_splits_on_gaps() {
-    let rows: Vec<(i64, i64, String)> =
-        vec![(1, 0, "A".into()), (2, 10, "A".into()), (3, 1000, "B".into()), (4, 1005, "B".into()), (5, 5000, "".into())];
-    let s = cluster_by_time(&rows, 100, 2);
-    assert_eq!(s.len(), 2);
-    assert_eq!(s[0].asset_ids, vec![3, 4]);
-    assert_eq!(s[1].asset_ids, vec![1, 2]);
 }

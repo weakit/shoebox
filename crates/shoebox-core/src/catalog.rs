@@ -4,14 +4,15 @@
 
 use crate::hlc::{now_millis, Hlc};
 use crate::model::*;
-use crate::query::Query;
+use crate::folders::FolderTree;
+use crate::query::{collapse_pairs_clause, folder_prefix, Query};
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = include_str!("schema.sql");
 
 static HLC: OnceLock<Hlc> = OnceLock::new();
@@ -76,7 +77,13 @@ impl Catalog {
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < SCHEMA_VERSION {
             let tx = conn.unchecked_transaction()?;
+            if version == 1 {
+                migrate_v1_columns(&tx)?;
+            }
             tx.execute_batch(SCHEMA)?;
+            if version == 1 {
+                migrate_v1_shoots(&tx)?;
+            }
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
             tx.commit()?;
         } else if version > SCHEMA_VERSION {
@@ -255,8 +262,8 @@ impl Catalog {
                 "INSERT INTO assets (kind, file_size, added_at, hlc, origin_device) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
             let mut ins_file = tx.prepare_cached(
-                "INSERT INTO files (asset_id, source_id, rel_path, file_name, ext, size, mtime, hlc, origin_device)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO files (asset_id, source_id, rel_path, dir, file_name, ext, size, mtime, hlc, origin_device)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             let mut touch_file = tx.prepare_cached(
                 "UPDATE files SET size = ?2, mtime = ?3, deleted = 0, hlc = ?4, origin_device = ?5 WHERE id = ?1",
@@ -295,7 +302,16 @@ impl Catalog {
                         ins_asset.execute(params![f.kind.to_i64(), f.size as i64, now, h, d])?;
                         let aid = tx.last_insert_rowid();
                         ins_file.execute(params![
-                            aid, source_id, f.rel_path, f.file_name, f.ext, f.size as i64, f.mtime, h, d
+                            aid,
+                            source_id,
+                            f.rel_path,
+                            dir_of(&f.rel_path),
+                            f.file_name,
+                            f.ext,
+                            f.size as i64,
+                            f.mtime,
+                            h,
+                            d
                         ])?;
                         stats.new += 1;
                     }
@@ -400,6 +416,23 @@ impl Catalog {
             .optional()?;
         if let Some(keep) = other {
             tx.execute("UPDATE files SET asset_id = ?1 WHERE asset_id = ?2", params![keep, asset_id])?;
+            tx.execute(
+                "INSERT INTO collection_items (collection_id, asset_id, added_at, excluded, hlc, origin_device)
+                 SELECT collection_id, ?1, added_at, excluded, hlc, origin_device FROM collection_items WHERE asset_id = ?2
+                 ON CONFLICT(collection_id, asset_id) DO UPDATE SET
+                    excluded = collection_items.excluded OR excluded.excluded",
+                params![keep, asset_id],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO collection_members (collection_id, asset_id)
+                 SELECT collection_id, ?1 FROM collection_members WHERE asset_id = ?2",
+                params![keep, asset_id],
+            )?;
+            tx.execute(
+                "DELETE FROM collection_members WHERE asset_id = ?1 AND collection_id IN (
+                    SELECT collection_id FROM collection_items WHERE asset_id = ?1 AND excluded = 1)",
+                [keep],
+            )?;
             tx.execute("UPDATE assets SET deleted = 0 WHERE id = ?1", [keep])?;
             tx.execute("DELETE FROM assets WHERE id = ?1", [asset_id])?;
             tx.commit()?;
@@ -480,9 +513,10 @@ impl Catalog {
             &format!(
                 "SELECT count(*),
                     sum(a.stage = 0), sum(a.stage = 1), sum(a.stage = 2), sum(a.stage = 99),
-                    sum(NOT EXISTS (SELECT 1 FROM shoot_assets sa WHERE sa.asset_id = a.id)),
+                    sum(NOT EXISTS (SELECT 1 FROM collection_members m WHERE m.asset_id = a.id)),
                     sum(a.flag = 1), sum(a.flag = 2)
-                 FROM assets a WHERE {visible}"
+                 FROM assets a WHERE {visible} AND {}",
+                collapse_pairs_clause()
             ),
             [],
             |r| {
@@ -615,18 +649,11 @@ impl Catalog {
             .optional()?;
         let Some(mut d) = base else { return Ok(None) };
         d.files = self.files_of(id)?;
-        {
-            let mut st = self.conn.prepare_cached(
-                "SELECT s.id, s.name FROM shoot_assets sa JOIN shoots s ON s.id = sa.shoot_id
-                 WHERE sa.asset_id = ?1 AND s.deleted = 0",
-            )?;
-            d.shoots = st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
-        }
         d.things = self.things_of(id)?;
         {
             let mut st = self.conn.prepare_cached(
-                "SELECT c.id, c.name FROM collection_items ci JOIN collections c ON c.id = ci.collection_id
-                 WHERE ci.asset_id = ?1 AND c.deleted = 0",
+                "SELECT c.id, c.name FROM collection_members m JOIN collections c ON c.id = m.collection_id
+                 WHERE m.asset_id = ?1 AND c.deleted = 0 ORDER BY c.kind, c.name COLLATE NOCASE",
             )?;
             d.collections =
                 st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -636,7 +663,7 @@ impl Catalog {
 
     pub fn files_of(&self, id: AssetId) -> Result<Vec<FileLocation>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT f.id, f.source_id, f.rel_path, f.file_name, f.size, s.root_path
+            "SELECT f.id, f.source_id, f.rel_path, f.file_name, f.size, s.root_path, f.dir
              FROM files f JOIN sources s ON s.id = f.source_id
              WHERE f.asset_id = ?1 AND f.deleted = 0 AND s.deleted = 0",
         )?;
@@ -648,6 +675,7 @@ impl Catalog {
                 source_id: r.get(1)?,
                 abs_path: Path::new(&root).join(&rel).to_string_lossy().into_owned(),
                 rel_path: rel,
+                dir: r.get(6)?,
                 file_name: r.get(3)?,
                 size: r.get::<_, i64>(4)? as u64,
             })
@@ -741,192 +769,6 @@ impl Catalog {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    // ------------------------------------------------------------------ shoots
-
-    pub fn create_shoot(&self, name: &str) -> Result<i64> {
-        let (h, d) = self.stamp();
-        self.conn.execute(
-            "INSERT INTO shoots (uid, name, created_at, hlc, origin_device) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![uuid::Uuid::new_v4().to_string(), name, now_millis(), h, d],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn update_shoot(&self, id: i64, name: &str, client: &str, notes: &str) -> Result<()> {
-        let (h, d) = self.stamp();
-        self.conn.execute(
-            "UPDATE shoots SET name = ?2, client = ?3, notes = ?4, hlc = ?5, origin_device = ?6 WHERE id = ?1",
-            params![id, name, client, notes, h, d],
-        )?;
-        Ok(())
-    }
-
-    pub fn delete_shoot(&self, id: i64) -> Result<()> {
-        let (h, d) = self.stamp();
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("UPDATE shoots SET deleted = 1, hlc = ?2, origin_device = ?3 WHERE id = ?1", params![id, h, d])?;
-        tx.execute("UPDATE sections SET deleted = 1, hlc = ?2, origin_device = ?3 WHERE shoot_id = ?1", params![id, h, d])?;
-        tx.execute("DELETE FROM shoot_assets WHERE shoot_id = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn shoots(&self) -> Result<Vec<Shoot>> {
-        let mut st = self.conn.prepare(
-            "SELECT s.id, s.uid, s.name, s.notes, s.client, s.created_at,
-                    count(a.id), min(a.taken_at), max(a.taken_at),
-                    (SELECT sa2.asset_id FROM shoot_assets sa2 JOIN assets a2 ON a2.id = sa2.asset_id
-                      WHERE sa2.shoot_id = s.id AND a2.deleted = 0
-                      ORDER BY a2.rating DESC, a2.taken_at LIMIT 1)
-             FROM shoots s
-             LEFT JOIN shoot_assets sa ON sa.shoot_id = s.id
-             LEFT JOIN assets a ON a.id = sa.asset_id AND a.deleted = 0
-             WHERE s.deleted = 0
-             GROUP BY s.id
-             ORDER BY coalesce(max(a.taken_at), s.created_at) DESC",
-        )?;
-        let mut shoots: Vec<Shoot> = st
-            .query_map([], |r| {
-                Ok(Shoot {
-                    id: r.get(0)?,
-                    uid: r.get(1)?,
-                    name: r.get(2)?,
-                    notes: r.get(3)?,
-                    client: r.get(4)?,
-                    created_at: r.get(5)?,
-                    count: r.get::<_, i64>(6)? as u32,
-                    start: r.get(7)?,
-                    end: r.get(8)?,
-                    cover: r.get(9)?,
-                    sections: vec![],
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut st = self.conn.prepare(
-            "SELECT se.id, se.shoot_id, se.name, se.position,
-                    (SELECT count(*) FROM shoot_assets sa WHERE sa.section_id = se.id)
-             FROM sections se WHERE se.deleted = 0 ORDER BY se.position, se.id",
-        )?;
-        let sections = st.query_map([], |r| {
-            Ok(Section {
-                id: r.get(0)?,
-                shoot_id: r.get(1)?,
-                name: r.get(2)?,
-                position: r.get(3)?,
-                count: r.get::<_, i64>(4)? as u32,
-            })
-        })?;
-        for sec in sections {
-            let sec = sec?;
-            if let Some(s) = shoots.iter_mut().find(|s| s.id == sec.shoot_id) {
-                s.sections.push(sec);
-            }
-        }
-        Ok(shoots)
-    }
-
-    pub fn add_to_shoot(&self, shoot_id: i64, ids: &[AssetId], section_id: Option<i64>) -> Result<()> {
-        let (h, d) = self.stamp();
-        let tx = self.conn.unchecked_transaction()?;
-        {
-            let mut st = tx.prepare(
-                "INSERT INTO shoot_assets (shoot_id, asset_id, section_id, hlc, origin_device)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(shoot_id, asset_id) DO UPDATE SET
-                   section_id = coalesce(?3, section_id), hlc = ?4, origin_device = ?5",
-            )?;
-            for id in ids {
-                st.execute(params![shoot_id, id, section_id, h, d])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn remove_from_shoot(&self, shoot_id: i64, ids: &[AssetId]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        for id in ids {
-            tx.execute("DELETE FROM shoot_assets WHERE shoot_id = ?1 AND asset_id = ?2", params![shoot_id, id])?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn create_section(&self, shoot_id: i64, name: &str) -> Result<i64> {
-        let (h, d) = self.stamp();
-        let pos: i64 = self.conn.query_row(
-            "SELECT coalesce(max(position), -1) + 1 FROM sections WHERE shoot_id = ?1",
-            [shoot_id],
-            |r| r.get(0),
-        )?;
-        self.conn.execute(
-            "INSERT INTO sections (uid, shoot_id, name, position, hlc, origin_device) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![uuid::Uuid::new_v4().to_string(), shoot_id, name, pos, h, d],
-        )?;
-        Ok(self.conn.last_insert_rowid())
-    }
-
-    pub fn rename_section(&self, id: i64, name: &str) -> Result<()> {
-        let (h, d) = self.stamp();
-        self.conn.execute(
-            "UPDATE sections SET name = ?2, hlc = ?3, origin_device = ?4 WHERE id = ?1",
-            params![id, name, h, d],
-        )?;
-        Ok(())
-    }
-
-    pub fn delete_section(&self, id: i64) -> Result<()> {
-        let (h, d) = self.stamp();
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute("UPDATE sections SET deleted = 1, hlc = ?2, origin_device = ?3 WHERE id = ?1", params![id, h, d])?;
-        tx.execute("UPDATE shoot_assets SET section_id = NULL WHERE section_id = ?1", [id])?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Move assets into a section (adding them to its shoot if needed).
-    pub fn set_section(&self, section_id: i64, ids: &[AssetId]) -> Result<()> {
-        let shoot_id: i64 =
-            self.conn.query_row("SELECT shoot_id FROM sections WHERE id = ?1", [section_id], |r| r.get(0))?;
-        let (h, d) = self.stamp();
-        let tx = self.conn.unchecked_transaction()?;
-        {
-            let mut st = tx.prepare(
-                "INSERT INTO shoot_assets (shoot_id, asset_id, section_id, hlc, origin_device)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(shoot_id, asset_id) DO UPDATE SET section_id = ?3, hlc = ?4, origin_device = ?5",
-            )?;
-            for id in ids {
-                st.execute(params![shoot_id, id, section_id, h, d])?;
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Group photos that are not in any shoot by gaps in capture time.
-    /// A new group starts whenever two consecutive photos are more than `gap_ms` apart.
-    pub fn suggest_shoots(&self, gap_ms: i64, min_count: usize) -> Result<Vec<ShootSuggestion>> {
-        let mut st = self.conn.prepare(
-            "SELECT a.id, a.taken_at, coalesce(a.camera_model, '') FROM assets a
-             WHERE a.deleted = 0 AND a.taken_at IS NOT NULL
-               AND EXISTS (SELECT 1 FROM files f WHERE f.asset_id = a.id AND f.deleted = 0)
-               AND NOT EXISTS (SELECT 1 FROM shoot_assets sa JOIN shoots s ON s.id = sa.shoot_id
-                               WHERE sa.asset_id = a.id AND s.deleted = 0)
-             ORDER BY a.taken_at",
-        )?;
-        let rows: Vec<(i64, i64, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(cluster_by_time(&rows, gap_ms, min_count))
-    }
-
-    pub fn create_shoot_from(&self, name: &str, ids: &[AssetId]) -> Result<i64> {
-        let id = self.create_shoot(name)?;
-        self.add_to_shoot(id, ids, None)?;
-        Ok(id)
     }
 
     // ------------------------------------------------------------------ things
@@ -1033,11 +875,12 @@ impl Catalog {
     pub fn collections(&self) -> Result<Vec<Collection>> {
         let mut st = self.conn.prepare(
             "SELECT c.id, c.uid, c.name, c.kind, c.description, c.drive_link, c.spree_id, c.created_at,
-                    (SELECT count(*) FROM collection_items ci JOIN assets a ON a.id = ci.asset_id
-                       WHERE ci.collection_id = c.id AND a.deleted = 0),
-                    (SELECT ci.asset_id FROM collection_items ci JOIN assets a ON a.id = ci.asset_id
-                       WHERE ci.collection_id = c.id AND a.deleted = 0 ORDER BY ci.added_at LIMIT 1)
-             FROM collections c WHERE c.deleted = 0 ORDER BY c.kind, c.created_at DESC",
+                    (SELECT count(*) FROM collection_members m JOIN assets a ON a.id = m.asset_id
+                       WHERE m.collection_id = c.id AND a.deleted = 0),
+                    (SELECT m.asset_id FROM collection_members m JOIN assets a ON a.id = m.asset_id
+                       WHERE m.collection_id = c.id AND a.deleted = 0
+                       ORDER BY a.rating DESC, a.taken_at DESC LIMIT 1)
+             FROM collections c WHERE c.deleted = 0 ORDER BY c.kind, c.name COLLATE NOCASE",
         )?;
         let rows = st.query_map([], |r| {
             Ok(Collection {
@@ -1068,27 +911,243 @@ impl Catalog {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut st = tx.prepare(
-                "INSERT OR IGNORE INTO collection_items (collection_id, asset_id, added_at, hlc, origin_device)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO collection_items (collection_id, asset_id, added_at, excluded, hlc, origin_device)
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5)
+                 ON CONFLICT(collection_id, asset_id) DO UPDATE SET excluded = 0, hlc = ?4, origin_device = ?5",
             )?;
+            // Membership of this collection is immediate; parents catch up on rebuild_members.
+            let mut mem = tx.prepare("INSERT OR IGNORE INTO collection_members (collection_id, asset_id) VALUES (?1, ?2)")?;
             for a in ids {
                 st.execute(params![id, a, now, h, d])?;
+                mem.execute(params![id, a])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
+    /// Take photos out of a collection. They are recorded as excluded, so a
+    /// folder or collection the collection includes does not bring them back.
     pub fn remove_from_collection(&self, id: i64, ids: &[AssetId]) -> Result<()> {
+        let (h, d) = self.stamp();
+        let now = now_millis();
         let tx = self.conn.unchecked_transaction()?;
         for a in ids {
             tx.execute(
-                "DELETE FROM collection_items WHERE collection_id = ?1 AND asset_id = ?2",
-                params![id, a],
+                "INSERT INTO collection_items (collection_id, asset_id, added_at, excluded, hlc, origin_device)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5)
+                 ON CONFLICT(collection_id, asset_id) DO UPDATE SET excluded = 1, hlc = ?4, origin_device = ?5",
+                params![id, a, now, h, d],
             )?;
+            tx.execute("DELETE FROM collection_members WHERE collection_id = ?1 AND asset_id = ?2", params![id, a])?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Include a whole folder collection (recursively) in a custom collection.
+    pub fn link_folder(&self, id: i64, folder: &FolderRef) -> Result<()> {
+        let (h, d) = self.stamp();
+        self.conn.execute(
+            "INSERT OR IGNORE INTO collection_links (collection_id, source_id, dir, added_at, hlc, origin_device)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, folder.source_id, folder.dir, now_millis(), h, d],
+        )?;
+        Ok(())
+    }
+
+    /// Include collection `child` in collection `id`. Refused if it would make a cycle.
+    pub fn link_collection(&self, id: i64, child: i64) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        if id == child || self.collection_descendants(child)?.contains(&id) {
+            return Err(anyhow!("a collection can't contain itself"));
+        }
+        let (h, d) = self.stamp();
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_links (collection_id, child_id, added_at, hlc, origin_device)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, child, now_millis(), h, d],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn unlink(&self, link_id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM collection_links WHERE id = ?1", [link_id])?;
+        Ok(())
+    }
+
+    /// Every link of every live collection.
+    pub fn collection_links(&self) -> Result<Vec<CollectionLink>> {
+        let mut st = self.conn.prepare(
+            "SELECT l.id, l.collection_id, l.source_id, l.dir, l.child_id FROM collection_links l
+             JOIN collections c ON c.id = l.collection_id
+             LEFT JOIN collections k ON k.id = l.child_id
+             WHERE c.deleted = 0 AND (l.child_id IS NULL OR k.deleted = 0)
+             ORDER BY l.added_at, l.id",
+        )?;
+        let rows = st.query_map([], |r| {
+            let source: Option<String> = r.get(2)?;
+            let dir: Option<String> = r.get(3)?;
+            let child: Option<i64> = r.get(4)?;
+            Ok(CollectionLink {
+                id: r.get(0)?,
+                collection_id: r.get(1)?,
+                target: match child {
+                    Some(c) => LinkTarget::Collection(c),
+                    None => LinkTarget::Folder(FolderRef::new(source.unwrap_or_default(), dir.unwrap_or_default())),
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Collections reachable from `id` through links (not including `id`).
+    fn collection_descendants(&self, id: i64) -> Result<HashSet<i64>> {
+        let mut st = self.conn.prepare(
+            "WITH RECURSIVE d(id) AS (
+                SELECT child_id FROM collection_links WHERE collection_id = ?1 AND child_id IS NOT NULL
+                UNION SELECT l.child_id FROM collection_links l JOIN d ON l.collection_id = d.id
+                      WHERE l.child_id IS NOT NULL)
+             SELECT id FROM d",
+        )?;
+        let rows = st.query_map([id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Recompute `collection_members` for every custom and spree collection:
+    /// (photos added ∪ included folders ∪ included collections) − excluded photos.
+    /// Run after collection rules change and after scans (folders gain photos).
+    /// Heavy for big libraries: call it off the UI thread.
+    pub fn rebuild_members(&self) -> Result<usize> {
+        // Keep the input snapshot and replacement atomic with respect to scans and edits.
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, rusqlite::TransactionBehavior::Immediate)?;
+        let cols: Vec<i64> = {
+            let mut st = self.conn.prepare("SELECT id FROM collections WHERE deleted = 0 AND kind != ?1")?;
+            let rows = st.query_map([CollectionKind::Smart.to_i64()], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut included: HashMap<i64, Vec<AssetId>> = HashMap::new();
+        let mut excluded: HashMap<i64, HashSet<AssetId>> = HashMap::new();
+        {
+            let mut st = self.conn.prepare(
+                "SELECT ci.collection_id, ci.asset_id, ci.excluded FROM collection_items ci
+                 JOIN assets a ON a.id = ci.asset_id WHERE a.deleted = 0",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?)))?;
+            for row in rows {
+                let (c, a, ex) = row?;
+                if ex {
+                    excluded.entry(c).or_default().insert(a);
+                } else {
+                    included.entry(c).or_default().push(a);
+                }
+            }
+        }
+        let mut links: HashMap<i64, Vec<LinkTarget>> = HashMap::new();
+        for l in self.collection_links()? {
+            links.entry(l.collection_id).or_default().push(l.target);
+        }
+
+        let mut folder_cache: HashMap<FolderRef, Vec<AssetId>> = HashMap::new();
+        let mut memo: HashMap<i64, HashSet<AssetId>> = HashMap::new();
+        let mut stack: Vec<i64> = vec![];
+        for &c in &cols {
+            self.resolve(c, &included, &excluded, &links, &mut folder_cache, &mut memo, &mut stack)?;
+        }
+
+        tx.execute("DELETE FROM collection_members", [])?;
+        let mut n = 0;
+        {
+            let mut ins = tx.prepare("INSERT INTO collection_members (collection_id, asset_id) VALUES (?1, ?2)")?;
+            for &c in &cols {
+                for a in memo.get(&c).into_iter().flatten() {
+                    ins.execute(params![c, a])?;
+                    n += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(n)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &self,
+        id: i64,
+        included: &HashMap<i64, Vec<AssetId>>,
+        excluded: &HashMap<i64, HashSet<AssetId>>,
+        links: &HashMap<i64, Vec<LinkTarget>>,
+        folders: &mut HashMap<FolderRef, Vec<AssetId>>,
+        memo: &mut HashMap<i64, HashSet<AssetId>>,
+        stack: &mut Vec<i64>,
+    ) -> Result<HashSet<AssetId>> {
+        if let Some(m) = memo.get(&id) {
+            return Ok(m.clone());
+        }
+        if stack.contains(&id) {
+            return Ok(HashSet::new()); // cycle (link_collection refuses these; be safe)
+        }
+        stack.push(id);
+        let mut set: HashSet<AssetId> = included.get(&id).into_iter().flatten().copied().collect();
+        for t in links.get(&id).into_iter().flatten() {
+            match t {
+                LinkTarget::Folder(f) => {
+                    if !folders.contains_key(f) {
+                        let ids = self.folder_assets(f)?;
+                        folders.insert(f.clone(), ids);
+                    }
+                    set.extend(folders[f].iter().copied());
+                }
+                LinkTarget::Collection(c) => {
+                    let child = self.resolve(*c, included, excluded, links, folders, memo, stack)?;
+                    set.extend(child);
+                }
+            }
+        }
+        if let Some(ex) = excluded.get(&id) {
+            set.retain(|a| !ex.contains(a));
+        }
+        stack.pop();
+        memo.insert(id, set.clone());
+        Ok(set)
+    }
+
+    /// Every live photo in a folder collection, recursively.
+    pub fn folder_assets(&self, f: &FolderRef) -> Result<Vec<AssetId>> {
+        // ?2 is always bound; for the root it matches every dir.
+        let dir_match = if f.dir.is_empty() { "?2 = ''".to_string() } else { folder_prefix("f.dir", "?2") };
+        let mut st = self.conn.prepare_cached(&format!(
+            "SELECT DISTINCT f.asset_id FROM files f JOIN assets a ON a.id = f.asset_id
+             WHERE f.deleted = 0 AND a.deleted = 0 AND f.source_id = ?1 AND {dir_match}"
+        ))?;
+        let rows = st.query_map(params![f.source_id, f.dir], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The folder collections of a source with recursive and not-yet-sorted
+    /// counts and cover photos (newest first). Reads every file row of the
+    /// source: call it off the UI thread.
+    pub fn folder_tree(&self, source_id: &str) -> Result<FolderTree> {
+        let mut st = self.conn.prepare(
+            "SELECT f.dir, a.id, EXISTS (SELECT 1 FROM collection_members m WHERE m.asset_id = a.id)
+             FROM files f JOIN assets a ON a.id = f.asset_id
+             WHERE f.source_id = ?1 AND f.deleted = 0 AND a.deleted = 0
+             ORDER BY a.taken_at IS NULL, a.taken_at DESC, a.id DESC",
+        )?;
+        let rows: Vec<(String, AssetId, bool)> = st
+            .query_map([source_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut tree = FolderTree::build(source_id, rows);
+        let covers: HashSet<AssetId> =
+            tree.nodes.iter().flat_map(|n| n.covers.iter().chain(&n.unsorted_covers).copied()).collect();
+        let mut st = self.conn.prepare_cached("SELECT thumbhash FROM assets WHERE id = ?1")?;
+        for id in covers {
+            if let Some(h) = st.query_row([id], |r| r.get::<_, Option<Vec<u8>>>(0)).optional()?.flatten() {
+                tree.hashes.insert(id, h);
+            }
+        }
+        Ok(tree)
     }
 
     pub fn rename_collection(&self, id: i64, name: &str) -> Result<()> {
@@ -1118,6 +1177,8 @@ impl Catalog {
             params![id, h, d],
         )?;
         tx.execute("DELETE FROM collection_items WHERE collection_id = ?1", [id])?;
+        tx.execute("DELETE FROM collection_links WHERE collection_id = ?1 OR child_id = ?1", [id])?;
+        tx.execute("DELETE FROM collection_members WHERE collection_id = ?1", [id])?;
         tx.commit()?;
         Ok(())
     }
@@ -1260,11 +1321,15 @@ impl Catalog {
         let now = now_millis();
         let tx = self.conn.unchecked_transaction()?;
         // Remove from whichever bucket collection held it before.
-        tx.execute(
-            "DELETE FROM collection_items WHERE asset_id = ?2 AND collection_id IN
-               (SELECT collection_id FROM spree_buckets WHERE spree_id = ?1)",
-            params![spree_id, asset],
-        )?;
+        for table in ["collection_items", "collection_members"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE asset_id = ?2 AND collection_id IN
+                       (SELECT collection_id FROM spree_buckets WHERE spree_id = ?1)"
+                ),
+                params![spree_id, asset],
+            )?;
+        }
         let seq: i64 = tx.query_row(
             "SELECT coalesce(max(seq), 0) + 1 FROM spree_decisions WHERE spree_id = ?1",
             [spree_id],
@@ -1281,6 +1346,11 @@ impl Catalog {
                 "INSERT OR IGNORE INTO collection_items (collection_id, asset_id, added_at, hlc, origin_device)
                  SELECT collection_id, ?2, ?3, ?4, ?5 FROM spree_buckets WHERE id = ?1",
                 params![b, asset, now, h, d],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO collection_members (collection_id, asset_id)
+                 SELECT collection_id, ?2 FROM spree_buckets WHERE id = ?1",
+                params![b, asset],
             )?;
         }
         let pos: i64 = tx.query_row(
@@ -1335,11 +1405,15 @@ impl Catalog {
         let Some((asset, bucket)) = last else { return Ok(None) };
         tx.execute("DELETE FROM spree_decisions WHERE spree_id = ?1 AND asset_id = ?2", params![spree_id, asset])?;
         if let Some(b) = bucket {
-            tx.execute(
-                "DELETE FROM collection_items WHERE asset_id = ?2 AND collection_id =
-                   (SELECT collection_id FROM spree_buckets WHERE id = ?1)",
-                params![b, asset],
-            )?;
+            for table in ["collection_items", "collection_members"] {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE asset_id = ?2 AND collection_id =
+                           (SELECT collection_id FROM spree_buckets WHERE id = ?1)"
+                    ),
+                    params![b, asset],
+                )?;
+            }
         }
         tx.execute(
             "UPDATE sprees SET cursor = (SELECT position FROM spree_items WHERE spree_id = ?1 AND asset_id = ?2),
@@ -1394,8 +1468,17 @@ impl Catalog {
             "UPDATE collections SET deleted = 1, hlc = ?2, origin_device = ?3 WHERE spree_id = ?1 AND kind = ?4",
             params![spree_id, h, d, CollectionKind::Ephemeral.to_i64()],
         )?;
+        for table in ["collection_items", "collection_members"] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE collection_id IN
+                       (SELECT id FROM collections WHERE spree_id = ?1 AND kind = ?2)"
+                ),
+                params![spree_id, CollectionKind::Ephemeral.to_i64()],
+            )?;
+        }
         tx.execute(
-            "DELETE FROM collection_items WHERE collection_id IN
+            "DELETE FROM collection_links WHERE child_id IN
                (SELECT id FROM collections WHERE spree_id = ?1 AND kind = ?2)",
             params![spree_id, CollectionKind::Ephemeral.to_i64()],
         )?;
@@ -1407,30 +1490,52 @@ impl Catalog {
     }
 }
 
-/// Split time-ordered `(id, taken_at, camera)` rows wherever the gap exceeds `gap_ms`.
-pub fn cluster_by_time(rows: &[(i64, i64, String)], gap_ms: i64, min_count: usize) -> Vec<ShootSuggestion> {
-    let mut out = Vec::new();
-    let mut start = 0;
-    for i in 1..=rows.len() {
-        let split = i == rows.len() || rows[i].1 - rows[i - 1].1 > gap_ms;
-        if split {
-            let group = &rows[start..i];
-            if group.len() >= min_count.max(1) {
-                let mut cameras: Vec<String> =
-                    group.iter().map(|r| r.2.clone()).filter(|c| !c.is_empty()).collect();
-                cameras.sort();
-                cameras.dedup();
-                out.push(ShootSuggestion {
-                    start: group[0].1,
-                    end: group[group.len() - 1].1,
-                    asset_ids: group.iter().map(|r| r.0).collect(),
-                    cover: group[group.len() / 2].0,
-                    cameras,
-                });
-            }
-            start = i;
-        }
-    }
-    out.reverse(); // newest first
-    out
+/// Parent folder of a '/'-separated relative path ('' for the source root).
+pub fn dir_of(rel_path: &str) -> &str {
+    rel_path.rsplit_once('/').map(|x| x.0).unwrap_or("")
+}
+
+/// v1 → v2, before the v2 schema runs: new columns on existing tables.
+fn migrate_v1_columns(tx: &Connection) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE files ADD COLUMN dir TEXT NOT NULL DEFAULT '';
+         UPDATE files SET dir = CASE WHEN instr(rel_path, '/') = 0 THEN ''
+                                     ELSE substr(rel_path, 1, length(rel_path) - length(file_name) - 1) END;
+         ALTER TABLE collection_items ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+/// v1 → v2, after the v2 schema runs: shoots become custom collections and
+/// their sections become collections inside them. Then the shoot tables go.
+fn migrate_v1_shoots(tx: &Connection) -> Result<()> {
+    tx.execute_batch(
+        "INSERT INTO collections (uid, name, kind, description, created_at, hlc, origin_device)
+           SELECT uid, name, 0, trim(client || ' ' || notes), created_at, hlc, origin_device
+           FROM shoots WHERE deleted = 0;
+         INSERT OR IGNORE INTO collection_items (collection_id, asset_id, added_at, hlc, origin_device)
+           SELECT c.id, sa.asset_id, s.created_at, sa.hlc, sa.origin_device
+           FROM shoot_assets sa JOIN shoots s ON s.id = sa.shoot_id JOIN collections c ON c.uid = s.uid
+           WHERE s.deleted = 0;
+         INSERT INTO collections (uid, name, kind, created_at, hlc, origin_device)
+           SELECT se.uid, s.name || ' › ' || se.name, 0, s.created_at, se.hlc, se.origin_device
+           FROM sections se JOIN shoots s ON s.id = se.shoot_id WHERE se.deleted = 0 AND s.deleted = 0;
+         INSERT OR IGNORE INTO collection_items (collection_id, asset_id, added_at, hlc, origin_device)
+           SELECT c.id, sa.asset_id, 0, sa.hlc, sa.origin_device
+           FROM shoot_assets sa JOIN sections se ON se.id = sa.section_id JOIN collections c ON c.uid = se.uid
+           WHERE se.deleted = 0;
+         INSERT INTO collection_links (collection_id, child_id, added_at, hlc, origin_device)
+           SELECT pc.id, cc.id, 0, se.hlc, se.origin_device
+           FROM sections se JOIN shoots s ON s.id = se.shoot_id
+           JOIN collections pc ON pc.uid = s.uid JOIN collections cc ON cc.uid = se.uid
+           WHERE se.deleted = 0 AND s.deleted = 0;
+         INSERT INTO collection_members (collection_id, asset_id)
+           SELECT ci.collection_id, ci.asset_id FROM collection_items ci
+           JOIN collections c ON c.id = ci.collection_id
+           WHERE c.deleted = 0 AND c.kind != 2 AND ci.excluded = 0;
+         DROP TABLE shoot_assets;
+         DROP TABLE sections;
+         DROP TABLE shoots;",
+    )?;
+    Ok(())
 }

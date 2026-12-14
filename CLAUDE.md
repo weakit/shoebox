@@ -21,7 +21,7 @@ export PATH=/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH
 
 ## Commands
 ```sh
-cargo test --workspace                                   # 33 tests: core, index, app
+cargo test --workspace                                   # core, index, app
 cargo run --release -p shoebox-app                       # run the app
 cargo run --release -p shoebox-app -- --data-dir /tmp/sb --add-source <folder>
 cargo run --release -p shoebox-index --example gen_fixtures -- <out> 400 3000   # test photos with EXIF

@@ -2,7 +2,7 @@
 
 use crate::app::*;
 use crate::app::{Menu, View};
-use crate::theme::{self, c, *};
+use crate::theme::{c, *};
 use gpui::{prelude::*, *};
 use shoebox_core::*;
 
@@ -15,14 +15,15 @@ impl Render for ShoeboxApp {
         let scale = window.scale_factor();
         self.thumbs.set_target((self.cell * scale) as usize);
 
-        // Fit as many columns of ~`cell` as possible, then stretch cells to fill the row.
-        let viewport = window.viewport_size();
-        let mut grid_w = f32::from(viewport.width) - SIDEBAR_W - 16. - 12. - 10.;
-        if self.show_inspector && self.view != View::Suggestions {
-            grid_w -= INSPECTOR_W + 12.;
+        let grid_w = (f32::from(window.viewport_size().width) - SIDEBAR_W - 32.
+            - if self.show_inspector && self.view != View::Desktop { INSPECTOR_W + 12. } else { 0. }).max(1.);
+        let key = (self.masonry, grid_w, self.cell);
+        if self.layout_key != Some(key) {
+            let aspects: Vec<_> = self.items.iter().map(|g| layout::aspect_of(g.width, g.height)).collect();
+            (self.rects, self.layout_height) = layout::layout(self.masonry, &aspects, grid_w, self.cell, 8.);
+            self.max_tile_height = self.rects.iter().map(|rect| rect.h).fold(0., f32::max);
+            self.layout_key = Some(key);
         }
-        self.cols = (((grid_w + 8.) / (self.cell + 8.)).floor() as usize).max(1);
-        self.cell_px = ((grid_w - 8. * (self.cols as f32 - 1.)) / self.cols as f32).floor().max(64.);
 
         let main = div()
             .flex()
@@ -39,7 +40,7 @@ impl Render for ShoeboxApp {
                     .gap_3()
                     .pr_3()
                     .child(self.render_center(cx))
-                    .when(self.show_inspector && self.view != View::Suggestions, |d| {
+                    .when(self.show_inspector && self.view != View::Desktop, |d| {
                         d.child(self.render_inspector(cx))
                     }),
             )
@@ -211,10 +212,6 @@ impl ShoeboxApp {
                         .child(a)
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| match id {
                             "add-source" => this.add_folder(cx),
-                            "add-shoot" => {
-                                let ids = this.selected_ids();
-                                this.open_prompt(PromptKind::NewShoot { assets: ids }, "New shoot", "", cx)
-                            }
                             "add-collection" => {
                                 let ids = this.selected_ids();
                                 this.open_prompt(PromptKind::NewCollection { assets: ids }, "New collection", "", cx)
@@ -245,53 +242,12 @@ impl ShoeboxApp {
         };
         list = list
             .child(label("Library").px_2p5().pt_1().pb_1p5())
+            .child(nav(self, "nav-desktop", "▤", "Desktop", None, View::Desktop, cx))
             .child(nav(self, "nav-all", "▦", "All photos", Some(s.total), View::All, cx))
-            .child(nav(self, "nav-unsorted", "◌", "Not in a shoot", Some(s.unsorted), View::Unsorted, cx))
+            .child(nav(self, "nav-unsorted", "◌", "Not in a collection", Some(s.unsorted), View::Unsorted, cx))
             .child(nav(self, "nav-picks", "⚑", "Picks", Some(s.picks), View::Picks, cx))
             .child(nav(self, "nav-rejects", "✕", "Rejects", Some(s.rejects), View::Rejects, cx))
-            .child(nav(self, "nav-dupes", "⧉", "Possible duplicates", None, View::Duplicates, cx))
-            .child(nav(self, "nav-suggest", "✦", "Suggested shoots", None, View::Suggestions, cx));
-
-        // Shoots, with expandable sections.
-        list = list.child(self.section_header("add-shoot", "Shoots", Some("+"), cx));
-        if self.shoots.is_empty() {
-            list = list.child(empty_hint("Group photos into shoots. Try “Suggested shoots”."));
-        }
-        for sh in &self.shoots {
-            let id = sh.id;
-            let open = self.expanded.contains(&id);
-            let active = matches!(&v, View::Shoot { id: i, section: None } if *i == id);
-            let caret = if sh.sections.is_empty() { "▪" } else if open { "▾" } else { "▸" };
-            list = list.child(
-                self.nav_item(("shoot", id as u64), caret, sh.name.clone(), Some(sh.count as u64), active)
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        if ev.is_right_click() {
-                            this.menu = Some(Menu { kind: MenuKind::Shoot(id), pos: ev.position() });
-                            cx.notify();
-                            return;
-                        }
-                        if !this.expanded.insert(id) && matches!(this.view, View::Shoot { id: i, section: None } if i == id) {
-                            this.expanded.remove(&id);
-                        }
-                        this.set_view(View::Shoot { id, section: None }, cx)
-                    })),
-            );
-            if open && !sh.sections.is_empty() {
-                let mut tree = div().flex().flex_col().ml(px(17.)).pl_2().border_l_1().border_color(c::border_tint());
-                for sec in &sh.sections {
-                    let sid = sec.id;
-                    let active = matches!(&v, View::Shoot { section: Some(x), .. } if *x == sid);
-                    tree = tree.child(
-                        self.nav_item(("section", sid as u64), "·", sec.name.clone(), Some(sec.count as u64), active)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_view(View::Shoot { id, section: Some(sid) }, cx)
-                            })),
-                    );
-                }
-                list = list.child(tree);
-            }
-        }
-
+            .child(nav(self, "nav-dupes", "⧉", "Possible duplicates", None, View::Duplicates, cx));
         // Sprees.
         list = list.child(self.section_header("add-spree", "Sprees", Some("+"), cx));
         if self.sprees.is_empty() {
@@ -378,7 +334,7 @@ impl ShoeboxApp {
         }
 
         // Sources.
-        list = list.child(self.section_header("add-source", "Sources", Some("+"), cx));
+        list = list.child(self.section_header("add-source", "Files", Some("+"), cx));
         if self.sources.is_empty() {
             list = list.child(
                 div().px_2p5().py_2().child(
@@ -393,7 +349,7 @@ impl ShoeboxApp {
             let here = src.device_id == self.paths.device_id;
             let scanning = self.scanning.get(&src.id).copied();
             let count = self.source_counts.get(&src.id).copied();
-            let active = v == View::Source(src.id.clone());
+            let active = matches!(&v, View::Folder(f) if f.source_id == src.id);
             let id2 = id.clone();
             list = list.child(
                 div()
@@ -414,7 +370,7 @@ impl ShoeboxApp {
                             this.menu = Some(Menu { kind: MenuKind::Source(id2.clone()), pos: ev.position() });
                             cx.notify();
                         } else {
-                            this.set_view(View::Source(id2.clone()), cx)
+                            this.set_view(View::Folder(FolderRef::root(id2.clone())), cx)
                         }
                     }))
                     .child(div().w(px(20.)).flex().justify_center().child(status_dot(if online { c::green() } else { c::faint() })))
@@ -481,30 +437,29 @@ impl ShoeboxApp {
 
     pub fn view_title(&self) -> String {
         match &self.view {
+            View::Desktop => "Desktop".into(),
+            View::Folder(f) => {
+                let root = self.sources.iter().find(|s| s.id == f.source_id).map_or("Files", |s| &s.name);
+                if f.dir.is_empty() { root.into() } else { format!("{root} / {}", f.dir) }
+            }
             View::All => "All photos".into(),
-            View::Unsorted => "Not in a shoot".into(),
+            View::Unsorted => "Not in a collection".into(),
             View::Picks => "Picks".into(),
             View::Rejects => "Rejects".into(),
             View::Duplicates => "Possible duplicates".into(),
-            View::Suggestions => "Suggested shoots".into(),
-            View::Shoot { id, section } => {
-                let sh = self.shoots.iter().find(|s| s.id == *id);
-                let name = sh.map(|s| s.name.clone()).unwrap_or_default();
-                match section.and_then(|sec| sh?.sections.iter().find(|x| x.id == sec)) {
-                    Some(sec) => format!("{name} › {}", sec.name),
-                    None => name,
-                }
-            }
             View::Collection(id) => self.collections.iter().find(|c| c.id == *id).map(|c| c.name.clone()).unwrap_or_default(),
             View::Thing(id) => self.things.iter().find(|t| t.id == *id).map(|t| t.name.clone()).unwrap_or_default(),
-            View::Source(id) => self.sources.iter().find(|s| s.id == *id).map(|s| s.name.clone()).unwrap_or_default(),
         }
     }
 
     fn render_topbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = match &self.view {
+            View::Folder(f) => Some(f.clone()),
+            _ => None,
+        };
         let search_active = self.search_focused;
         let search_text = if self.search.is_empty() && !search_active {
-            "Search names, cameras, people, shoots…".to_string()
+            "Search names, cameras, people, collections…".to_string()
         } else {
             self.search.clone()
         };
@@ -524,12 +479,6 @@ impl ShoeboxApp {
             this.menu = Some(Menu { kind: MenuKind::AddFilter, pos: ev.position() });
             cx.notify();
         })));
-
-        let shoot_actions = if let View::Shoot { id, .. } = self.view.clone() {
-            Some(id)
-        } else {
-            None
-        };
 
         let search = div()
             .id("search")
@@ -586,10 +535,20 @@ impl ShoeboxApp {
             .child(search)
             .child(div().w(px(1.)).h(px(18.)).bg(c::border_strong()))
             .child(div().flex_1().min_w_0().child(chips))
-            .when_some(shoot_actions, |d, id| {
-                d.child(chip("new-section", "＋ Section", false).on_click(cx.listener(move |this, _, _, cx| {
-                    let assets = if this.selection.is_empty() { vec![] } else { this.selected_ids() };
-                    this.open_prompt(PromptKind::NewSection { shoot: id, assets }, "New section", "", cx)
+            .child(chip("masonry", if self.masonry == Masonry::Rows { "Rows" } else { "Columns" }, false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.masonry = if this.masonry == Masonry::Rows { Masonry::Columns } else { Masonry::Rows };
+                    this.scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                })))
+            .when_some(folder, |d, f| {
+                let parent = f.parent().map(View::Folder).unwrap_or(View::Desktop);
+                d.child(chip("folder-up", "↑ Up", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_view(parent.clone(), cx);
+                })))
+                .child(chip("folder-include", "Include folder…", false).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    this.menu = Some(Menu { kind: MenuKind::LinkFolder(f.clone()), pos: ev.position() });
+                    cx.notify();
                 })))
             })
             .when_some(self.ephemeral_collection(), |d, id| {
@@ -641,21 +600,25 @@ impl ShoeboxApp {
                             .gap_2p5()
                             .min_w_0()
                             .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.view_title()))
-                            .child(badge(
+                            .when(self.view != View::Desktop, |d| d.child(badge(
                                 if self.loading { "…".to_string() } else { format!("{} photos", self.items.len()) },
                                 c::text3(),
                                 c::subtle(),
-                            )),
+                            ))),
                     )
                     .child(div().flex_1())
-                    .child(
+                    .when(self.view == View::Desktop, |d| d.child(
+                        pill("desktop-add", "＋ Add folder", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_folder(cx))),
+                    ))
+                    .when(self.view != View::Desktop, |d| d.child(
                         pill("sort", format!("↕  {}", self.sort.label()), false)
                             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                 this.menu = Some(Menu { kind: MenuKind::Sort, pos: ev.position() });
                                 cx.notify();
                             })),
-                    )
-                    .child(
+                    ))
+                    .when(self.view != View::Desktop, |d| d.child(
                         pill("spree-here", "Start spree", true).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                             let q = if this.selection.len() > 1 {
                                 Query::new().with(Filter::Ids(this.selected_ids()))
@@ -665,9 +628,9 @@ impl ShoeboxApp {
                             this.menu = Some(Menu { kind: MenuKind::NewSpree(q), pos: ev.position() });
                             cx.notify();
                         })),
-                    ),
+                    )),
             )
-            .child(toolbar)
+            .when(self.view != View::Desktop, |d| d.child(toolbar))
     }
 
     fn ephemeral_collection(&self) -> Option<i64> {
@@ -683,61 +646,95 @@ impl ShoeboxApp {
 
     // ------------------------------------------------------------ centre
 
-    fn render_center(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.view == View::Suggestions {
-            return self.render_suggestions(cx).into_any_element();
+    fn render_folders(&self, cx: &mut Context<Self>) -> Div {
+        let desktop = self.view == View::Desktop;
+        let mut tiles = div().flex().flex_wrap().gap_2();
+        let mut count = 0;
+        for tree in &self.folders {
+            let entries: Vec<_> = match &self.view {
+                View::Desktop if tree.root().unsorted > 0 => vec![tree.root()],
+                View::Folder(f) if f.source_id == tree.source_id => tree.children(&f.dir, false),
+                _ => vec![],
+            };
+            for node in entries {
+                let folder = tree.folder_ref(node);
+                let name = if desktop {
+                    self.sources.iter().find(|s| s.id == tree.source_id).map_or("Folder", |s| &s.name)
+                } else {
+                    &node.name
+                };
+                let photos = if desktop { node.unsorted } else { node.total };
+                count += 1;
+                tiles = tiles.child(
+                    div().id(SharedString::from(format!("folder:{}:{}", folder.source_id, folder.dir)))
+                        .w(px(154.)).p_3().rounded(px(R_LG))
+                        .bg(c::surface()).hover(|d| d.bg(c::raised())).cursor_pointer()
+                        .child(div().text_size(px(24.)).text_color(c::accent_text()).child("▰"))
+                        .child(div().truncate().child(name.to_owned()))
+                        .child(div().text_color(c::muted()).child(format!("{photos} photos")))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            if ev.is_right_click() {
+                                this.menu = Some(Menu { kind: MenuKind::LinkFolder(folder.clone()), pos: ev.position() });
+                                cx.notify();
+                            } else {
+                                this.set_view(View::Folder(folder.clone()), cx);
+                            }
+                        })),
+                );
+            }
         }
-        if self.items.is_empty() && !self.loading {
+        if desktop {
+            tiles = tiles.children(self.collections.iter().map(|col| {
+                let id = col.id;
+                pill(("desktop-collection", id as u64), col.name.clone(), false)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_view(View::Collection(id), cx)))
+            }));
+        }
+        div().flex_none().when(count > 0 || desktop, |d| d.child(
+            div().id("folder-tiles").overflow_y_scroll().max_h(px(if desktop { 600. } else { 190. }))
+                .pb_3().child(tiles)
+                .when(desktop && count == 0 && !self.loading, |d| {
+                    d.child(div().pt_3().text_color(c::muted()).child("No unfiled folders. Browse all folders under Files."))
+                }),
+        ))
+    }
+
+    fn render_center(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.sources.is_empty() {
             return self.render_empty(cx).into_any_element();
         }
-        let rows = self.items.len().div_ceil(self.cols.max(1));
-        let cell = self.cell_px;
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
-            .child(
-                uniform_list(
-                    "grid",
-                    rows,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                        let cols = this.cols.max(1);
-                        let mut out = Vec::with_capacity(range.len());
-                        for row in range.clone() {
-                            let mut r = div().flex().gap(px(8.)).pb(px(8.)).h(px(cell + 8.));
-                            for col in 0..cols {
-                                let ix = row * cols + col;
-                                if ix >= this.items.len() {
-                                    break;
-                                }
-                                r = r.child(this.render_cell(ix, cx));
-                            }
-                            out.push(r);
-                        }
-                        this.on_visible(range, cx);
-                        out
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .size_full(),
-            )
+        let folders = self.render_folders(cx);
+        let offset = -f32::from(self.scroll.offset().y);
+        let top = (offset - 200.).max(0.);
+        let bottom = offset + f32::from(self.scroll.bounds().size.height).max(900.) + 200.;
+        let visible = layout::visible(&self.rects, self.max_tile_height, top, bottom);
+        let mut photos = div().relative().flex_none().h(px(self.layout_height)).w_full();
+        for &ix in &visible {
+            photos = photos.child(self.render_cell(ix, self.rects[ix], cx));
+        }
+        self.on_visible(&visible, cx);
+        div().flex().flex_col().flex_1().min_w_0().h_full().pl_4()
+            .child(folders)
+            .when(!self.items.is_empty(), |d| d.child(
+                div().id("grid").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(photos)
+            ))
+            .when(self.items.is_empty() && !self.loading && !matches!(self.view, View::Desktop | View::Folder(_)), |d| {
+                d.child(self.render_empty(cx))
+            })
             .into_any_element()
     }
 
-    fn render_cell(&mut self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_cell(&mut self, ix: usize, rect: Rect, cx: &mut Context<Self>) -> impl IntoElement {
         let g = self.items[ix].clone();
         let selected = self.selection.contains(&g.id);
         let is_cursor = self.cursor == Some(ix);
         let thumb = self.thumbs.get(g.id);
         let placeholder = if thumb.is_none() { self.thumbs.placeholder(g.id, g.thumbhash.as_deref()) } else { None };
-        let cell = self.cell_px;
 
         let mut frame = div()
             .id(("cell", g.id as u64))
-            .relative()
-            .flex_none()
-            .size(px(cell))
+            .absolute().left(px(rect.x)).top(px(rect.y))
+            .w(px(rect.w)).h(px(rect.h))
             .rounded(px(R_LG))
             .bg(c::surface())
             .cursor_pointer()
@@ -861,68 +858,6 @@ impl ShoeboxApp {
                     })))
                 }),
         )
-    }
-
-    fn render_suggestions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().id("suggestions").flex().flex_col().gap_3().px_4().pb_6().size_full().overflow_y_scroll();
-        if self.suggestions.is_empty() {
-            list = list.child(empty_hint("No suggestions: every dated photo is already in a shoot (or still indexing)."));
-        }
-        for (i, s) in self.suggestions.clone().into_iter().enumerate() {
-            let ids = s.asset_ids.clone();
-            let name = theme::fmt_date(s.start);
-            let mut strip = div().flex().gap_1p5().overflow_hidden();
-            let step = (s.asset_ids.len() / 8).max(1);
-            for id in s.asset_ids.iter().step_by(step).take(8) {
-                let gi = self.cat.grid_items(&[*id]).ok().and_then(|v| v.into_iter().next());
-                let t = self.thumbs.get(*id).or_else(|| gi.and_then(|g| self.thumbs.placeholder(*id, g.thumbhash.as_deref())));
-                strip = strip.child(
-                    div().size(px(84.)).flex_none().rounded(px(R_MD)).overflow_hidden().bg(c::subtle()).border_1().border_color(c::border()).when_some(t, |d, t| {
-                        d.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Cover))
-                    }),
-                );
-            }
-            let dur_min = (s.end - s.start) / 60_000;
-            list = list.child(
-                card().flex_none()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(theme::fmt_time(s.start)))
-                                    .child(div().text_color(c::muted()).text_size(px(12.)).child(format!(
-                                        "{} photos · {} · {}",
-                                        s.asset_ids.len(),
-                                        if dur_min > 90 { format!("{:.1} h", dur_min as f64 / 60.) } else { format!("{dur_min} min") },
-                                        s.cameras.join(", ")
-                                    ))),
-                            )
-                            .child(div().flex_1())
-                            .child(pill(("sug-view", i), "View", false).on_click(cx.listener({
-                                let ids = ids.clone();
-                                move |this, _, _, cx| {
-                                    this.filters = vec![Filter::Ids(ids.clone())];
-                                    this.set_view(View::All, cx);
-                                }
-                            })))
-                            .child(pill(("sug-make", i), "Make shoot", true).on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_prompt(PromptKind::NewShoot { assets: ids.clone() }, "Name this shoot", &name, cx)
-                            }))),
-                    )
-                    .child(strip),
-            );
-        }
-        self.pump_thumbs(cx);
-        div().flex_1().min_w_0().h_full().child(list)
     }
 
     // ------------------------------------------------------------ status bar

@@ -25,7 +25,13 @@ pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<ShoeboxApp>) {
         wait(1500).await;
         type Step = Box<dyn Fn(&mut ShoeboxApp, &mut Window, &mut Context<ShoeboxApp>)>;
         let steps: Vec<(&str, Step)> = vec![
-            ("01-grid", Box::new(|_, _, _| {})),
+            ("01-desktop", Box::new(|_, _, _| {})),
+            ("01-files", Box::new(|this, _, cx| {
+                if let Some(source) = this.sources.first() {
+                    this.set_view(View::Folder(shoebox_core::FolderRef::root(source.id.clone())), cx);
+                }
+            })),
+            ("01-grid", Box::new(|this, _, cx| this.set_view(View::All, cx))),
             ("02-selected", Box::new(|this, _, cx| {
                 this.click_item(3, Modifiers::default(), 1, cx);
                 this.rate(4, cx);
@@ -35,13 +41,13 @@ pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<ShoeboxApp>) {
                 this.menu = Some(Menu { kind: MenuKind::AddFilter, pos: point(px(700.), px(110.)) });
                 cx.notify();
             })),
-            ("04-suggestions", Box::new(|this, _, cx| {
+            ("04-columns", Box::new(|this, _, cx| {
                 this.menu = None;
-                this.set_view(View::Suggestions, cx);
+                this.masonry = shoebox_core::Masonry::Columns;
+                cx.notify();
             })),
             ("05-viewer", Box::new(|this, _, cx| {
-                this.set_view(View::All, cx);
-                this.cursor = Some(5);
+                this.menu = None;
                 this.open_viewer(cx);
             })),
             ("06-spree", Box::new(|this, _, cx| {
@@ -54,18 +60,6 @@ pub fn start(dir: PathBuf, window: &mut Window, cx: &mut Context<ShoeboxApp>) {
             })),
             ("07-after-spree", Box::new(|this, _, cx| {
                 this.close_overlay(cx);
-                let first = this.shoots.first().map(|s| s.id);
-                if first.is_none() {
-                    let sug = this.cat.suggest_shoots(3 * 3600 * 1000, 3).unwrap_or_default();
-                    if let Some(s) = sug.first() {
-                        let id = this.cat.create_shoot_from("Golden hour portraits", &s.asset_ids).unwrap();
-                        this.cat.create_section(id, "Warm-up").ok();
-                        this.cat.create_section(id, "Hero shots").ok();
-                        this.expanded.insert(id);
-                        this.reload_sidebar();
-                        this.set_view(View::Shoot { id, section: None }, cx);
-                    }
-                }
             })),
         ];
         for (name, step) in steps {

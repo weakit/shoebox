@@ -157,21 +157,7 @@ impl ShoeboxApp {
         body = body.child(section("Camera", info));
 
         // Organisation.
-        let mut org = div().p_3().flex().flex_col().gap_2();
-        org = org.child(label("Shoots"));
-        let mut shoot_chips = div().flex().flex_wrap().gap_1p5();
-        for (sid, name) in &d.shoots {
-            let sid = *sid;
-            shoot_chips = shoot_chips.child(chip(("in-shoot", sid as u64), name.clone(), true).on_click(cx.listener(move |this, _, _, cx| {
-                this.set_view(View::Shoot { id: sid, section: None }, cx)
-            })));
-        }
-        let ids2 = ids.clone();
-        shoot_chips = shoot_chips.child(chip("add-shoot-i", "＋ Shoot", false).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-            this.menu = Some(Menu { kind: MenuKind::AddToShoot(ids2.clone()), pos: ev.position() });
-            cx.notify();
-        })));
-        org = org.child(shoot_chips).child(label("People & things"));
+        let mut org = div().p_3().flex().flex_col().gap_2().child(label("People & things"));
         let mut thing_chips = div().flex().flex_wrap().gap_1p5();
         for t in &d.things {
             let tid = t.id;
@@ -639,52 +625,10 @@ impl ShoeboxApp {
                     });
                 }
             }
-            MenuKind::AddToShoot(ids) => {
-                title = format!("Add {} to shoot", ids.len());
-                let i2 = ids.clone();
-                item!("＋ New shoot…", move |this: &mut Self, cx: &mut Context<Self>| {
-                    this.open_prompt(PromptKind::NewShoot { assets: i2.clone() }, "New shoot", "", cx)
-                });
-                for sh in self.shoots.clone() {
-                    let i = ids.clone();
-                    let sid = sh.id;
-                    item!(sh.name.clone(), format!("{}", sh.count), move |this: &mut Self, _cx: &mut Context<Self>| {
-                        let _ = this.cat.add_to_shoot(sid, &i, None);
-                        this.toast("Added to shoot");
-                        this.reload_sidebar();
-                        this.refresh_detail();
-                    });
-                    for sec in sh.sections {
-                        let i = ids.clone();
-                        item!(format!("    › {}", sec.name), move |this: &mut Self, _cx: &mut Context<Self>| {
-                            let _ = this.cat.set_section(sec.id, &i);
-                            this.toast("Moved to section");
-                            this.reload_sidebar();
-                            this.refresh_detail();
-                        });
-                    }
-                }
-                if let View::Shoot { id, .. } = self.view {
-                    let i = ids.clone();
-                    item!("Remove from this shoot", move |this: &mut Self, cx: &mut Context<Self>| {
-                        let _ = this.cat.remove_from_shoot(id, &i);
-                        this.reload_sidebar();
-                        this.requery(cx);
-                    });
-                }
-            }
             MenuKind::AddToCollection(ids) => {
                 title = format!("{} photo{}", ids.len(), if ids.len() == 1 { "" } else { "s" });
                 let i2 = ids.clone();
                 item!("Open large", move |this: &mut Self, cx: &mut Context<Self>| this.open_viewer(cx));
-                item!("Add to shoot…", {
-                    let i = ids.clone();
-                    move |this: &mut Self, cx: &mut Context<Self>| {
-                        let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
-                        this.menu = Some(Menu { kind: MenuKind::AddToShoot(i.clone()), pos });
-                        cx.notify();
-                    }
-                });
                 item!("Tag person / thing…", {
                     let i = ids.clone();
                     move |this: &mut Self, cx: &mut Context<Self>| {
@@ -699,18 +643,15 @@ impl ShoeboxApp {
                 for col in self.collections.clone().into_iter().filter(|c| c.kind != CollectionKind::Smart) {
                     let i = ids.clone();
                     item!(format!("Add to {}", col.name), format!("{}", col.count), move |this: &mut Self, _cx: &mut Context<Self>| {
-                        let _ = this.cat.add_to_collection(col.id, &i);
-                        this.toast(format!("Added to {}", col.name));
-                        this.reload_sidebar();
-                        this.refresh_detail();
+                        let assets = i.clone();
+                        this.change_collection(_cx, move |cat| cat.add_to_collection(col.id, &assets));
                     });
                 }
                 if let View::Collection(cid) = self.view {
                     let i = ids.clone();
                     item!("Remove from this collection", move |this: &mut Self, cx: &mut Context<Self>| {
-                        let _ = this.cat.remove_from_collection(cid, &i);
-                        this.reload_sidebar();
-                        this.requery(cx);
+                        let assets = i.clone();
+                        this.change_collection(cx, move |cat| cat.remove_from_collection(cid, &assets));
                     });
                 }
                 let i = ids.clone();
@@ -759,26 +700,34 @@ impl ShoeboxApp {
                 item!("Rescan now", move |this: &mut Self, _cx: &mut Context<Self>| this.indexer.send(shoebox_index::Command::Scan(a.clone())));
                 item!("Locate folder… (moved / new drive letter)", move |this: &mut Self, cx: &mut Context<Self>| this.relink_source(b.clone(), cx));
                 item!("Remove from Shoebox (files are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let _ = this.cat.remove_source(&c2);
-                    this.reload_sidebar();
-                    this.set_view(View::All, cx);
+                    let id = c2.clone();
+                    this.set_view(View::Desktop, cx);
+                    this.change_collection(cx, move |cat| cat.remove_source(&id));
                 });
             }
-            MenuKind::Shoot(id) => {
-                title = "Shoot".into();
-                let name = self.shoots.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
-                item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameShoot(id), "Rename shoot", &name, cx));
-                item!("Add section…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::NewSection { shoot: id, assets: vec![] }, "New section", "", cx));
-                item!("Start spree on this shoot…", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
-                    this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Shoot(id))), pos });
-                    cx.notify();
+            MenuKind::LinkFolder(folder) => {
+                title = "Include folder and subfolders".into();
+                let f = folder.clone();
+                item!("＋ New collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.open_prompt(PromptKind::NewFolderCollection(f.clone()), "New collection", "", cx);
                 });
-                item!("Delete shoot (photos are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let _ = this.cat.delete_shoot(id);
-                    this.reload_sidebar();
-                    this.set_view(View::All, cx);
-                });
+                for col in self.collections.iter().filter(|c| c.kind == CollectionKind::Manual) {
+                    let id = col.id;
+                    let f = folder.clone();
+                    item!(col.name.clone(), move |this: &mut Self, cx: &mut Context<Self>| {
+                        let folder = f.clone();
+                        this.change_collection(cx, move |cat| cat.link_folder(id, &folder));
+                    });
+                }
+            }
+            MenuKind::LinkCollection(child) => {
+                title = "Include in collection".into();
+                for col in self.collections.iter().filter(|c| c.kind == CollectionKind::Manual && c.id != child) {
+                    let id = col.id;
+                    item!(col.name.clone(), move |this: &mut Self, cx: &mut Context<Self>| {
+                        this.change_collection(cx, move |cat| cat.link_collection(id, child));
+                    });
+                }
             }
             MenuKind::Collection(id) => {
                 title = "Collection".into();
@@ -792,15 +741,34 @@ impl ShoeboxApp {
                     item!("Copy Drive link", move |_this: &mut Self, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())));
                 }
                 item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameCollection(id), "Rename collection", &name, cx));
+                if col.as_ref().is_some_and(|c| c.kind != CollectionKind::Smart) {
+                    item!("Include in another collection…", move |this: &mut Self, cx: &mut Context<Self>| {
+                        let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
+                        this.menu = Some(Menu { kind: MenuKind::LinkCollection(id), pos });
+                        cx.notify();
+                    });
+                }
+                for link in self.collection_links.iter().filter(|link| link.collection_id == id).cloned() {
+                    let name = match link.target {
+                        LinkTarget::Folder(f) => self.sources.iter().find(|s| s.id == f.source_id)
+                            .map(|s| format!("{}/{}", s.name, f.dir)).unwrap_or(f.dir),
+                        LinkTarget::Collection(child) => self.collections.iter().find(|c| c.id == child)
+                            .map(|c| c.name.clone()).unwrap_or_else(|| "collection".into()),
+                    };
+                    item!(format!("Stop including {name}"), move |this: &mut Self, cx: &mut Context<Self>| {
+                        this.change_collection(cx, move |cat| cat.unlink(link.id));
+                    });
+                }
                 item!("Start spree on this collection…", move |this: &mut Self, cx: &mut Context<Self>| {
                     let pos = this.menu.as_ref().map(|m| m.pos).unwrap_or_default();
                     this.menu = Some(Menu { kind: MenuKind::NewSpree(Query::new().with(Filter::Collection(id))), pos });
                     cx.notify();
                 });
                 item!("Delete collection (photos are kept)", move |this: &mut Self, cx: &mut Context<Self>| {
-                    let _ = this.cat.delete_collection(id);
-                    this.reload_sidebar();
-                    this.set_view(View::All, cx);
+                    if this.view == View::Collection(id) {
+                        this.set_view(View::Desktop, cx);
+                    }
+                    this.change_collection(cx, move |cat| cat.delete_collection(id));
                 });
             }
             MenuKind::Spree(id) => {
@@ -815,9 +783,8 @@ impl ShoeboxApp {
                     });
                 }
                 item!("Rename…", move |this: &mut Self, cx: &mut Context<Self>| this.open_prompt(PromptKind::RenameSpree(id), "Rename spree", &name, cx));
-                item!("Delete spree (kept collections stay)", move |this: &mut Self, _cx: &mut Context<Self>| {
-                    let _ = this.cat.delete_spree(id);
-                    this.reload_sidebar();
+                item!("Delete spree (kept collections stay)", move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.change_collection(cx, move |cat| cat.delete_spree(id));
                 });
             }
         }

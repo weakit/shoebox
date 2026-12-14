@@ -62,6 +62,14 @@ Screen capture is not available in the development environment. The `snapshots`
 feature uses GPUI's offscreen renderer to save PNGs of scripted states
 (`SHOEBOX_DEMO=<dir>`). It is not part of release builds.
 
+### Folders and collections replace shoots
+A folder collection is a read-only reference to a source and relative directory.
+It includes descendant photos and survives source relinking. Files shows the
+actual hierarchy; Desktop only shows source folders with unfiled photos. Custom
+membership is the union of explicit photos, linked folders and linked
+collections, minus explicit exclusions. The v1 migration preserves shoots and
+sections as collections. Neither including nor excluding photos changes originals.
+
 ### Dark theme based on Restate's public Web UI
 Use its dark slate palette and blue accent instead of approximating the look
 with near-black and violet. Keep the translucent look optional: opaque fills

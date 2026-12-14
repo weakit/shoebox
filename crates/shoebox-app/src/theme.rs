@@ -367,11 +367,6 @@ pub fn fmt_time(ms: i64) -> String {
     format!("{d} {} {y} · {hh:02}:{mm:02}", MONTHS[(m - 1) as usize])
 }
 
-pub fn fmt_date(ms: i64) -> String {
-    let (y, m, d, _, _) = civil(ms);
-    format!("{d} {} {y}", MONTHS[(m - 1) as usize])
-}
-
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 fn civil(ms: i64) -> (i64, i64, i64, i64, i64) {

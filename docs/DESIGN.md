@@ -35,12 +35,11 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   uses native hit targets for dragging, minimizing, maximizing and closing.
   Linux keeps system decorations. Viewer and spree overlays begin below the bar.
 - **Left sidebar (256 px):**
-  - Library (All, Not in a shoot, Picks, Rejects, Duplicates, Suggested shoots)
-  - Shoots, with their sections
+  - Library (Desktop, All, Not in a collection, Picks, Rejects, Duplicates)
   - Sprees, with progress
   - Collections
   - People & things
-  - Sources, with online dots
+  - Files, with source availability dots
   - A pinned device card with connection status and a scalloped accent.
 - **Top bar:**
   - view title and count
@@ -48,7 +47,9 @@ Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and sta
   - sort pill
   - "Start spree"
   - a second row with filter chips, view actions (+ Section, Keep collection), zoom and Info
-- **Centre:** the virtualized grid.
+- **Centre:** Desktop displays folder and collection tiles. Files opens a
+  folder's immediate subfolders and photo gallery. Galleries offer justified
+  rows and staggered columns, both rendering only the photos near the viewport.
 - **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
@@ -65,7 +66,7 @@ photo tiles stay still while scrolling.
 
 | Where | Keys |
 |---|---|
-| Grid | arrows (shift extends) · Space/Enter open · ⌘A · `/` or ⌘F search · Esc clears · `i` inspector · `-`/`+` zoom · Delete trash · ⌘N new shoot from selection |
+| Grid | arrows (shift extends) · Space/Enter open · ⌘A · `/` or ⌘F search · Esc clears · `i` inspector · `-`/`+` zoom · Delete trash · ⌘N new collection from selection |
 | Grid and viewer | `0`–`5` rating · `P` pick · `X` reject · `U` unflag · `6` red · `7` yellow · `8` green · `9` blue |
 | Viewer | ←/→ browse · `H` histogram · `I` EXIF line · Esc back |
 | Spree | bucket keys (←/→/↑ or 1–9) · ↓ or `S` skip · ↑ previous (when no bucket uses ↑) · Backspace or ⌘Z undo · Esc saves and exits |
@@ -78,4 +79,3 @@ These screenshots show the original theme. Run the snapshot walkthrough in
 | | |
 |---|---|
 | ![Viewer](screenshots/05-viewer.jpg) | ![Spree](screenshots/06-spree.jpg) |
-| ![Suggested shoots](screenshots/04-suggestions.jpg) | ![Shoot with sections](screenshots/07-after-spree.jpg) |
