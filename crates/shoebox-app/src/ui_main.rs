@@ -59,7 +59,14 @@ impl Render for ShoeboxApp {
             .text_color(c::text())
             .text_size(px(13.))
             .when(cfg!(any(target_os = "macos", windows)), |d| {
-                d.child(render_titlebar(window))
+                let title = match self.mode {
+                    Mode::Browse => self.view_title(),
+                    Mode::Viewer => "Photo viewer".into(),
+                    Mode::Spree(_) => self.spree.as_ref()
+                        .map_or_else(|| "Spree".into(), |s| s.spree.name.clone()),
+                };
+                let browsing = self.mode == Mode::Browse && self.prompt.is_none();
+                d.child(render_titlebar(window, title, browsing.then(|| self.library_actions(cx, true))))
             })
             .child(
                 div()
@@ -81,20 +88,23 @@ impl Render for ShoeboxApp {
 }
 
 /// App-drawn chrome with native window gestures and controls.
-fn render_titlebar(_window: &Window) -> Div {
+const TITLEBAR_HEIGHT: f32 = 42.;
+
+fn render_titlebar(_window: &Window, title: String, actions: Option<Div>) -> Div {
     let drag = div()
         .id("titlebar-drag")
         .flex()
         .flex_1()
+        .min_w_0()
         .h_full()
         .items_center()
-        .justify_center()
+        .px_3()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c::text2())
-        .child("Shoebox");
+        .child(div().min_w_0().truncate().child(title));
     #[cfg(target_os = "macos")]
-    let drag = drag.pr(px(82.)).on_mouse_down(MouseButton::Left, |event, window, _| {
+    let drag = drag.on_mouse_down(MouseButton::Left, |event, window, _| {
         if event.click_count == 2 {
             window.titlebar_double_click();
         } else {
@@ -104,11 +114,12 @@ fn render_titlebar(_window: &Window) -> Div {
     #[cfg(windows)]
     let drag = drag.window_control_area(WindowControlArea::Drag);
 
-    let bar = div().flex().flex_none().h(px(38.)).items_center()
+    let bar = div().flex().flex_none().h(px(TITLEBAR_HEIGHT)).items_center()
         .bg(c::overlay()).border_b_1().border_color(c::border());
     #[cfg(target_os = "macos")]
     let bar = bar.child(div().w(px(82.)).flex_none());
-    let bar = bar.child(drag);
+    // Keep interactive controls outside the native drag region.
+    let bar = bar.child(drag).when_some(actions, |d, actions| d.child(actions.mr_3()));
     #[cfg(windows)]
     let bar = {
         let control = |id: &'static str, glyph: &'static str, area, hover| {
@@ -628,7 +639,7 @@ impl ShoeboxApp {
             .pr_3()
             .pt_3()
             .pb_3()
-            .child(
+            .when(!cfg!(any(target_os = "macos", windows)), |bar| bar.child(
                 div()
                     .flex()
                     .items_center()
@@ -648,26 +659,42 @@ impl ShoeboxApp {
                             )),
                     )
                     .child(div().flex_1())
-                    .child(
-                        pill("sort", format!("↕  {}", self.sort.label()), false)
-                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                this.menu = Some(Menu { kind: MenuKind::Sort, pos: ev.position() });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        pill("spree-here", "Start spree", true).on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            let q = if this.selection.len() > 1 {
-                                Query::new().with(Filter::Ids(this.selected_ids()))
-                            } else {
-                                this.current_query()
-                            };
-                            this.menu = Some(Menu { kind: MenuKind::NewSpree(q), pos: ev.position() });
-                            cx.notify();
-                        })),
-                    ),
-            )
+                    .child(self.library_actions(cx, false)),
+            ))
             .child(toolbar)
+    }
+
+    fn library_actions(&self, cx: &mut Context<Self>, in_titlebar: bool) -> Div {
+        let menu_pos = move |event: &ClickEvent| {
+            let mut pos = event.position();
+            if in_titlebar {
+                pos.y = px(TITLEBAR_HEIGHT + 4.);
+            }
+            pos
+        };
+        div().flex().flex_none().items_center().gap_2()
+            .when(in_titlebar, |d| d.child(badge(
+                if self.loading { "…".into() } else { format!("{} photos", self.items.len()) },
+                c::text3(), c::subtle(),
+            )))
+            .child(
+                pill("sort", format!("↕  {}", self.sort.label()), false)
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        this.menu = Some(Menu { kind: MenuKind::Sort, pos: menu_pos(ev) });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                pill("spree-here", "Start spree", true).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    let q = if this.selection.len() > 1 {
+                        Query::new().with(Filter::Ids(this.selected_ids()))
+                    } else {
+                        this.current_query()
+                    };
+                    this.menu = Some(Menu { kind: MenuKind::NewSpree(q), pos: menu_pos(ev) });
+                    cx.notify();
+                })),
+            )
     }
 
     fn ephemeral_collection(&self) -> Option<i64> {
