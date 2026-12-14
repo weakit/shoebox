@@ -35,7 +35,7 @@ impl ShoeboxApp {
                     .h(px(200.))
                     .rounded(px(R_MD))
                     .overflow_hidden()
-                    .bg(c::raised2())
+                    .bg(c::sunken())
                     .child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain)),
             );
         }
@@ -78,9 +78,9 @@ impl ShoeboxApp {
                     .px_0p5()
                     .text_size(px(18.))
                     .cursor_pointer()
-                    .text_color(if r <= d.rating { c::star() } else { c::raised2() })
+                    .text_color(if r <= d.rating { c::star() } else { c::muted() })
                     .hover(|s| s.text_color(c::star()))
-                    .child("★")
+                    .child(if r <= d.rating { "★" } else { "☆" })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let cur = this.detail.as_ref().map(|d| d.rating).unwrap_or(0);
                         this.rate(if cur == r { 0 } else { r }, cx)
@@ -142,7 +142,7 @@ impl ShoeboxApp {
             grid = grid.child(stat("Size", format!("{w}×{h}")));
         }
         grid = grid.child(stat("File", theme::fmt_bytes(d.file_size)));
-        let mut info = card().flex_none().p_3().flex().flex_col().gap_2().child(label("Camera"));
+        let mut info = div().p_3().flex().flex_col().gap_2();
         if let Some(t) = d.taken_at {
             info = info.child(div().font_weight(FontWeight::MEDIUM).child(theme::fmt_time(t)));
         }
@@ -154,10 +154,10 @@ impl ShoeboxApp {
         if let Some((lat, lon)) = d.gps {
             info = info.child(div().text_size(px(11.5)).text_color(c::muted()).child(format!("⌖ {lat:.4}, {lon:.4}")));
         }
-        body = body.child(info);
+        body = body.child(section("Camera", info));
 
         // Organisation.
-        let mut org = card().flex_none().p_3().flex().flex_col().gap_2();
+        let mut org = div().p_3().flex().flex_col().gap_2();
         org = org.child(label("Shoots"));
         let mut shoot_chips = div().flex().flex_wrap().gap_1p5();
         for (sid, name) in &d.shoots {
@@ -201,10 +201,10 @@ impl ShoeboxApp {
             this.menu = Some(Menu { kind: MenuKind::AddToCollection(ids4.clone()), pos: ev.position() });
             cx.notify();
         })));
-        body = body.child(org.child(col_chips));
+        body = body.child(section("Organisation", org.child(col_chips)));
 
         // Files.
-        let mut files = card().flex_none().p_3().flex().flex_col().gap_1p5().child(label("Files"));
+        let mut files = div().p_3().flex().flex_col().gap_1p5();
         for f in &d.files {
             let online = self.online.contains(&f.source_id);
             let path = std::path::PathBuf::from(&f.abs_path);
@@ -222,7 +222,7 @@ impl ShoeboxApp {
                     .child(div().flex_1().min_w_0().text_size(px(11.5)).truncate().child(f.rel_path.clone())),
             );
         }
-        body = body.child(files);
+        body = body.child(section("Files", files));
 
         card().w(px(INSPECTOR_W)).flex_none().h_full().mb_1().overflow_hidden().child(body)
     }
@@ -311,7 +311,7 @@ impl ShoeboxApp {
                         .flex()
                         .justify_between()
                         .text_size(px(10.))
-                        .text_color(if clip_lo > 2. { c::accent2() } else { c::muted() })
+                        .text_color(if clip_lo > 2. { c::accent_text() } else { c::muted() })
                         .child(format!("shadows clipped {clip_lo:.1}%"))
                         .child(div().text_color(if clip_hi > 2. { c::red() } else { c::muted() }).child(format!("highlights {clip_hi:.1}%"))),
                 ),
@@ -380,7 +380,7 @@ impl ShoeboxApp {
             .id("viewer")
             .absolute()
             .inset_0()
-            .bg(rgb(0x050507))
+            .bg(c::sunken())
             .flex()
             .flex_col()
             .occlude()
@@ -391,6 +391,9 @@ impl ShoeboxApp {
                     .gap_3()
                     .h(px(52.))
                     .px_4()
+                    .bg(c::subtle())
+                    .border_b_1()
+                    .border_color(c::border())
                     .child(pill("close-viewer", "← Back", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
                     .child(div().text_color(c::text2()).child(format!("{pos} / {}", self.items.len())))
                     .child(div().flex_1())
@@ -458,11 +461,11 @@ impl ShoeboxApp {
                     .h(px(48.))
                     .px_5()
                     .rounded(px(PILL))
-                    .bg(if chosen { colour.into() } else { c::raised() })
-                    .border_2()
-                    .border_color(colour)
+                    .bg(mix(colour, c::surface(), if chosen { 0.25 } else { 0.10 }))
+                    .border_1()
+                    .border_color(with_alpha(colour, if chosen { 0.85 } else { 0.35 }))
                     .cursor_pointer()
-                    .hover(|st| st.bg(c::hover()))
+                    .hover(|st| st.bg(mix(colour, c::surface(), 0.32)))
                     .on_click(cx.listener(move |this, _, _, cx| this.spree_decide(Some(bid), cx)))
                     .child(
                         div()
@@ -499,7 +502,7 @@ impl ShoeboxApp {
             .id("spree")
             .absolute()
             .inset_0()
-            .bg(rgb(0x050507))
+            .bg(c::sunken())
             .flex()
             .flex_col()
             .occlude()
@@ -510,6 +513,9 @@ impl ShoeboxApp {
                     .gap_3()
                     .h(px(56.))
                     .px_4()
+                    .bg(c::subtle())
+                    .border_b_1()
+                    .border_color(c::border())
                     .child(pill("close-spree", "← Save & exit", false).on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx))))
                     .child(
                         div()
@@ -825,7 +831,7 @@ impl ShoeboxApp {
                     .px_2p5()
                     .rounded(px(R_SM))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c::hover()))
+                    .hover(|s| s.bg(c::tint()))
                     .child(div().flex_1().truncate().child(label_text))
                     .when_some(hint, |d, h| d.child(div().text_size(px(11.)).text_color(c::muted()).child(h)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -856,9 +862,9 @@ impl ShoeboxApp {
                             .id("menu")
                             .occlude()
                             .w(px(280.))
-                            .bg(c::raised())
+                            .bg(c::overlay())
                             .border_1()
-                            .border_color(c::border_strong())
+                            .border_color(c::overlay_edge())
                             .rounded(px(R_LG))
                             .shadow(soft_shadow())
                             .text_size(px(12.5))
@@ -879,7 +885,7 @@ impl ShoeboxApp {
             .id("prompt-backdrop")
             .absolute()
             .inset_0()
-            .bg(c::scrim())
+            .bg(c::backdrop())
             .occlude()
             .flex()
             .items_center()
@@ -891,6 +897,8 @@ impl ShoeboxApp {
             .child(
                 card()
                     .id("prompt")
+                    .bg(c::overlay())
+                    .border_color(c::overlay_edge())
                     .w(px(420.))
                     .p_5()
                     .flex()
@@ -906,7 +914,7 @@ impl ShoeboxApp {
                             .h(px(40.))
                             .px_3()
                             .rounded(px(R_MD))
-                            .bg(c::bg())
+                            .bg(c::inset())
                             .border_1()
                             .border_color(c::accent())
                             .child(div().child(p.text.clone()))

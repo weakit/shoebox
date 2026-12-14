@@ -50,6 +50,7 @@ fn main() {
     }
 
     gpui_platform::application().run(move |cx: &mut App| {
+        theme::load_fonts(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("ctrl-q", Quit, None)]);
         cx.set_menus(vec![Menu::new("Shoebox").items([MenuItem::action("Quit Shoebox", Quit)])]);

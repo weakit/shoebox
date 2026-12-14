@@ -1,40 +1,36 @@
 # Design
 
-The direction is dark and soft, inspired by Restate Cloud: generous radii,
-pill-shaped controls and layered near-black surfaces, with dense, readable
-information inside them. There is one violet-to-blue accent. The tokens live in
+Shoebox adapts [Restate's public Web UI dark theme](https://github.com/restatedev/restate-web-ui/blob/main/libs/util/styles/src/theme.css)
+to a native photo browser. Blue-slate surfaces, quiet borders and bright blue
+selection replace the original near-black and violet treatment. The tokens live in
 [`crates/shoebox-app/src/theme.rs`](../crates/shoebox-app/src/theme.rs).
 
-The values below are our own, picked to fit that feel. They have not yet been
-compared side by side with restate.dev; a quick visual pass against it is a TODO.
-
-![Grid and inspector](screenshots/02-selected.jpg)
+The surface values are sRGB conversions of Restate's dark OKLCH palette. The
+toolbar uses opaque fills and simple shadows instead of backdrop blur. Inter 4.1
+is bundled under the SIL Open Font License; see `crates/shoebox-app/assets/fonts/Inter-LICENSE.txt`.
 
 ## Tokens
 
 | Token | Value | Use |
 |---|---|---|
-| `bg` | `#0a0b0f` | window |
-| `panel` | `#111218` | sidebar |
-| `raised` | `#181a22` | cards, chips |
-| `raised2` | `#20222d` | stat tiles, secondary buttons |
-| `hover` | `#272a37` | hover |
-| `border` | white 8 % | hairlines |
-| `text` / `text2` / `muted` | `#eceef5` / `#a4a8ba` / `#6c7085` | text hierarchy |
-| `accent` → `accent2` | `#7c6cff` → `#4f8cff` | primary buttons (135° gradient), selection |
-| `green` / `red` / `star` | `#4ade80` / `#ff5c6c` / `#ffd166` | pick, reject, ratings |
+| `sunken` / `canvas` | `#111620` / `#161c26` | sidebar, photo stage and window |
+| `overlay` / `subtle` | `#1c222c` / `#222833` | popovers and toolbars |
+| `surface` / `raised` | `#292f3a` / `#3b414d` | cards and secondary buttons |
+| `border` | white 5.5% | hairlines |
+| `text` / `text2` / `muted` | `#eef0f4` / `#d7d9dd` / `#a0a1a5` | text hierarchy |
+| `accent` / `accent_vivid` | `#155dfc` / `#2b7fff` | primary buttons and selection |
 
-Radii are 8, 12 and 18, plus pill (999). Body text is 13 px; titles are 20 px semibold.
+Radii are 6, 8, 12 and 16 px; full pills are reserved for compact badges and status indicators.
 
 ## Components
-- **pill:** a 30 px button. The primary one uses the gradient; secondary ones use `raised2` with a hairline border.
-- **chip:** 26 px, for filters and tags. When active it has an accent outline on `accent_soft`.
-- **card:** a `raised` surface with an 18 px radius and a hairline border.
+- **Button:** rounded rectangle; primary uses a blue gradient, secondary uses raised slate.
+- **Chip:** compact filter, tag or toggle control with a blue tint when active.
+- **Card and section:** rounded surface cards with hairline borders; inspector sections nest the card under a labeled shell.
 - **stat:** a small label over a bold value, used for EXIF numbers.
 - **label:** a 10.5 px uppercase muted section header.
 
 ## Layout
-- **Left sidebar (248 px):**
+- **Left sidebar (256 px):**
   - Library (All, Not in a shoot, Picks, Rejects, Duplicates, Suggested shoots)
   - Shoots, with their sections
   - Sprees, with progress
@@ -48,7 +44,7 @@ Radii are 8, 12 and 18, plus pill (999). Body text is 13 px; titles are 20 px se
   - "Start spree"
   - a second row with filter chips, view actions (+ Section, Keep collection), zoom and Info
 - **Centre:** the virtualized grid.
-- **Right:** the inspector card (300 px).
+- **Right:** the inspector card (308 px).
 - **Bottom:** the indexer status pill (with Pause and Retry), and device and memory info.
 - **Full-screen overlays:** the viewer and spree mode.
 
@@ -61,7 +57,10 @@ Radii are 8, 12 and 18, plus pill (999). Body text is 13 px; titles are 20 px se
 | Viewer | ←/→ browse · `H` histogram · `I` EXIF line · Esc back |
 | Spree | bucket keys (←/→/↑ or 1–9) · ↓ or `S` skip · ↑ previous (when no bucket uses ↑) · Backspace or ⌘Z undo · Esc saves and exits |
 
-## Screens
+## Earlier screenshots
+
+These screenshots show the original theme. Run the snapshot walkthrough in
+`CLAUDE.md` to capture the current design.
 
 | | |
 |---|---|

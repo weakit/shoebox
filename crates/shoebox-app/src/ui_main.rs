@@ -53,7 +53,8 @@ impl Render for ShoeboxApp {
             .size_full()
             .relative()
             .flex()
-            .bg(c::bg())
+            .bg(c::canvas())
+            .font_family(FONT)
             .text_color(c::text())
             .text_size(px(13.))
             .child(self.render_sidebar(cx))
@@ -85,16 +86,46 @@ impl ShoeboxApp {
             .items_center()
             .gap_2()
             .h(px(30.))
-            .px_2p5()
+            .px_2()
             .rounded(px(R_MD))
+            .border_1()
             .cursor_pointer()
             .text_size(px(13.))
-            .when(active, |d| d.bg(c::accent_soft()).text_color(c::text()))
-            .when(!active, |d| d.text_color(c::text2()).hover(|s| s.bg(c::raised()).text_color(c::text())))
-            .child(div().w(px(16.)).flex_none().text_color(if active { c::accent() } else { c::muted() }).child(icon))
+            .when(active, |d| {
+                d.bg(c::subtle())
+                    .border_color(c::border_tint())
+                    .shadow(shadow_xs())
+                    .text_color(c::accent_text())
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .when(!active, |d| {
+                d.border_color(gpui::transparent_black())
+                    .text_color(c::muted())
+                    .hover(|s| s.bg(c::tint_subtle()).text_color(c::text2()))
+            })
+            .child(
+                div()
+                    .size(px(20.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(if active { c::accent_text() } else { c::subtle_text() })
+                    .child(icon),
+            )
             .child(div().flex_1().min_w_0().truncate().child(name.into()))
             .when_some(count.filter(|c| *c > 0), |d, n| {
-                d.child(div().text_size(px(11.)).text_color(c::muted()).child(n.to_string()))
+                d.child(
+                    div()
+                        .px_1p5()
+                        .rounded(px(R_SM))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if active { c::accent_strong() } else { c::subtle_text() })
+                        .when(active, |b| b.bg(c::accent_subtle()))
+                        .child(n.to_string()),
+                )
             })
     }
 
@@ -103,9 +134,10 @@ impl ShoeboxApp {
             .flex()
             .items_center()
             .justify_between()
-            .px_2p5()
-            .pt_4()
-            .pb_1()
+            .pl_2p5()
+            .pr_1()
+            .pt_5()
+            .pb_1p5()
             .child(label(title))
             .when_some(action, |d, a| {
                 d.child(
@@ -115,10 +147,10 @@ impl ShoeboxApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(PILL))
-                        .text_color(c::muted())
+                        .rounded(px(R_SM))
+                        .text_color(c::subtle_text())
                         .cursor_pointer()
-                        .hover(|s| s.bg(c::raised()).text_color(c::text()))
+                        .hover(|s| s.bg(c::tint()).text_color(c::text2()))
                         .child(a)
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| match id {
                             "add-source" => this.add_folder(cx),
@@ -147,7 +179,7 @@ impl ShoeboxApp {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &self.stats;
         let v = self.view.clone();
-        let mut list = div().id("sidebar-scroll").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px_2().pb_4();
+        let mut list = div().id("sidebar-scroll").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px_3().pb_4();
 
         let nav = |this: &Self, key: &'static str, icon, name: &'static str, count, view: View, cx: &mut Context<Self>| {
             let active = this.view == view;
@@ -155,7 +187,7 @@ impl ShoeboxApp {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_view(view.clone(), cx)))
         };
         list = list
-            .child(label("Library").px_2p5().pt_2().pb_1())
+            .child(label("Library").px_2p5().pt_1().pb_1p5())
             .child(nav(self, "nav-all", "▦", "All photos", Some(s.total), View::All, cx))
             .child(nav(self, "nav-unsorted", "◌", "Not in a shoot", Some(s.unsorted), View::Unsorted, cx))
             .child(nav(self, "nav-picks", "⚑", "Picks", Some(s.picks), View::Picks, cx))
@@ -187,18 +219,19 @@ impl ShoeboxApp {
                         this.set_view(View::Shoot { id, section: None }, cx)
                     })),
             );
-            if open {
+            if open && !sh.sections.is_empty() {
+                let mut tree = div().flex().flex_col().ml(px(17.)).pl_2().border_l_1().border_color(c::border_tint());
                 for sec in &sh.sections {
                     let sid = sec.id;
                     let active = matches!(&v, View::Shoot { section: Some(x), .. } if *x == sid);
-                    list = list.child(
+                    tree = tree.child(
                         self.nav_item(("section", sid as u64), "·", sec.name.clone(), Some(sec.count as u64), active)
-                            .ml_4()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.set_view(View::Shoot { id, section: Some(sid) }, cx)
                             })),
                     );
                 }
+                list = list.child(tree);
             }
         }
 
@@ -221,7 +254,7 @@ impl ShoeboxApp {
                     .py_1p5()
                     .rounded(px(R_MD))
                     .cursor_pointer()
-                    .hover(|s| s.bg(c::raised()))
+                    .hover(|s| s.bg(c::tint_subtle()))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.is_right_click() {
                             this.menu = Some(Menu { kind: MenuKind::Spree(id), pos: ev.position() });
@@ -234,16 +267,17 @@ impl ShoeboxApp {
                         div()
                             .flex()
                             .justify_between()
-                            .text_color(c::text2())
+                            .text_color(c::muted())
                             .child(div().truncate().child(sp.name.clone()))
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(if done { c::green() } else { c::muted() })
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if done { c::green_text() } else { c::subtle_text() })
                                     .child(if done { "done".to_string() } else { format!("{}/{}", sp.decided, sp.total) }),
                             ),
                     )
-                    .child(progress_bar(pct, if done { c::green() } else { c::accent() })),
+                    .child(progress_bar(pct, if done { c::green() } else { c::accent_vivid() })),
             );
         }
 
@@ -310,12 +344,14 @@ impl ShoeboxApp {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(30.))
-                    .px_2p5()
+                    .min_h(px(30.))
+                    .py_1()
+                    .px_2()
                     .rounded(px(R_MD))
+                    .border_1()
                     .cursor_pointer()
-                    .when(active, |d| d.bg(c::accent_soft()))
-                    .hover(|s| s.bg(c::raised()))
+                    .when(active, |d| d.bg(c::subtle()).border_color(c::border_tint()).shadow(shadow_xs()))
+                    .when(!active, |d| d.border_color(gpui::transparent_black()).hover(|s| s.bg(c::tint_subtle())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.is_right_click() {
                             this.menu = Some(Menu { kind: MenuKind::Source(id2.clone()), pos: ev.position() });
@@ -324,18 +360,18 @@ impl ShoeboxApp {
                             this.set_view(View::Source(id2.clone()), cx)
                         }
                     }))
-                    .child(dot(if online { c::green() } else { c::muted() }, 7.))
+                    .child(div().w(px(20.)).flex().justify_center().child(status_dot(if online { c::green() } else { c::faint() })))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().text_color(c::text2()).child(src.name.clone()))
-                            .when(!here, |d| d.child(div().text_size(px(10.5)).text_color(c::muted()).child("on another device")))
-                            .when(here && !online, |d| d.child(div().text_size(px(10.5)).text_color(c::muted()).child("not connected"))),
+                            .child(div().truncate().text_color(if active { c::accent_text() } else { c::muted() }).child(src.name.clone()))
+                            .when(!here, |d| d.child(div().text_size(px(10.5)).text_color(c::faint()).child("on another device")))
+                            .when(here && !online, |d| d.child(div().text_size(px(10.5)).text_color(c::faint()).child("not connected"))),
                     )
-                    .child(div().text_size(px(11.)).text_color(c::muted()).child(match scanning {
+                    .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(c::subtle_text()).child(match scanning {
                         Some(n) => format!("scanning {n}"),
                         None => count.map(|c| c.to_string()).unwrap_or_default(),
                     })),
@@ -348,7 +384,7 @@ impl ShoeboxApp {
             .flex_none()
             .w(px(SIDEBAR_W))
             .h_full()
-            .bg(c::panel())
+            .bg(c::sunken())
             .border_r_1()
             .border_color(c::border())
             .child(
@@ -360,9 +396,15 @@ impl ShoeboxApp {
                     .px_4()
                     .child(
                         div()
-                            .size(px(28.))
-                            .rounded(px(9.))
+                            .size(px(30.))
+                            .rounded(px(R_MD + 1.))
                             .bg(accent_gradient())
+                            .border_1()
+                            .border_color(c::border_tint())
+                            .shadow(vec![
+                                BoxShadow { color: hsla(0., 0., 1., 0.18), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+                                BoxShadow { color: with_alpha(c::accent_vivid(), 0.35).into(), offset: point(px(0.), px(2.)), blur_radius: px(10.), spread_radius: px(0.), inset: false },
+                            ])
                             .flex()
                             .items_center()
                             .justify_center()
@@ -370,7 +412,13 @@ impl ShoeboxApp {
                             .font_weight(FontWeight::BOLD)
                             .child("◫"),
                     )
-                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Shoebox")),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(c::text()).child("Shoebox"))
+                            .child(div().text_size(px(11.)).text_color(c::subtle_text()).child(self.paths.device_name.clone())),
+                    ),
             )
             .child(list)
     }
@@ -429,63 +477,125 @@ impl ShoeboxApp {
             None
         };
 
+        let search = div()
+            .id("search")
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(px(280.))
+            .min_w(px(120.))
+            .h(px(30.))
+            .px_2p5()
+            .rounded(px(R_MD))
+            .bg(c::inset())
+            .border_1()
+            .border_color(if search_active { c::accent_vivid() } else { c::border() })
+            .when(search_active, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: with_alpha(c::accent_vivid(), 0.25).into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3.),
+                    inset: false,
+                }])
+            })
+            .cursor_text()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.search_focused = true;
+                cx.notify();
+            }))
+            .child(div().text_color(c::subtle_text()).child("⌕"))
+            .child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(if self.search.is_empty() { c::subtle_text() } else { c::text() })
+                    .child(search_text),
+            )
+            .when(search_active, |d| d.child(div().w(px(1.5)).h(px(15.)).bg(c::accent_text())))
+            .when(!search_active && self.search.is_empty(), |d| {
+                d.child(div().px_1().rounded(px(R_SM)).border_1().border_color(c::border_strong()).text_size(px(10.5)).text_color(c::subtle_text()).child("/"))
+            });
+
+        let toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .p(px(5.))
+            .rounded(px(R_LG))
+            .bg(c::subtle())
+            .border_1()
+            .border_color(c::border())
+            .shadow(shadow_lg())
+            .child(search)
+            .child(div().w(px(1.)).h(px(18.)).bg(c::border_strong()))
+            .child(div().flex_1().min_w_0().child(chips))
+            .when_some(shoot_actions, |d, id| {
+                d.child(chip("new-section", "＋ Section", false).on_click(cx.listener(move |this, _, _, cx| {
+                    let assets = if this.selection.is_empty() { vec![] } else { this.selected_ids() };
+                    this.open_prompt(PromptKind::NewSection { shoot: id, assets }, "New section", "", cx)
+                })))
+            })
+            .when_some(self.ephemeral_collection(), |d, id| {
+                d.child(chip("keep-col", "Keep this collection", true).on_click(cx.listener(move |this, _, _, cx| {
+                    let name = this.view_title();
+                    this.open_prompt(PromptKind::KeepCollection(id), "Keep collection as", &name, cx)
+                })))
+            })
+            .child(
+                // Segmented zoom control.
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(26.))
+                    .p(px(2.))
+                    .rounded(px(R_MD))
+                    .bg(c::inset())
+                    .border_1()
+                    .border_color(c::border_muted())
+                    .child(seg("zoom-out", "−").on_click(cx.listener(|this, _, _, cx| this.zoom_grid(1. / 1.2, cx))))
+                    .child(seg("zoom-in", "+").on_click(cx.listener(|this, _, _, cx| this.zoom_grid(1.2, cx)))),
+            )
+            .child(
+                chip("inspector", "Info", self.show_inspector).on_click(cx.listener(|this, _, _, cx| {
+                    this.show_inspector = !this.show_inspector;
+                    cx.notify();
+                })),
+            );
+
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .px_4()
+            .gap_3()
+            .pl_4()
+            .pr_3()
             .pt_3()
-            .pb_2()
+            .pb_3()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .h(px(36.))
+                    .gap_2()
+                    .h(px(34.))
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            .gap_2()
+                            .items_center()
+                            .gap_2p5()
                             .min_w_0()
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.view_title()))
-                            .child(div().text_color(c::muted()).text_size(px(12.)).flex_none().child(if self.loading {
-                                "…".to_string()
-                            } else {
-                                format!("{} photos", self.items.len())
-                            })),
+                            .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.view_title()))
+                            .child(badge(
+                                if self.loading { "…".to_string() } else { format!("{} photos", self.items.len()) },
+                                c::text3(),
+                                c::subtle(),
+                            )),
                     )
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("search")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .w(px(300.))
-                            .h(px(34.))
-                            .px_3()
-                            .rounded(px(PILL))
-                            .bg(c::raised())
-                            .border_1()
-                            .border_color(if search_active { c::accent() } else { c::border() })
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.search_focused = true;
-                                cx.notify();
-                            }))
-                            .child(div().text_color(c::muted()).child("⌕"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_color(if self.search.is_empty() { c::muted() } else { c::text() })
-                                    .child(search_text),
-                            )
-                            .when(search_active, |d| d.child(div().w(px(1.5)).h(px(16.)).bg(c::accent()))),
-                    )
-                    .child(
-                        pill("sort", format!("↕ {}", self.sort.label()), false)
+                        pill("sort", format!("↕  {}", self.sort.label()), false)
                             .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
                                 this.menu = Some(Menu { kind: MenuKind::Sort, pos: ev.position() });
                                 cx.notify();
@@ -503,41 +613,7 @@ impl ShoeboxApp {
                         })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(chips)
-                    .child(div().flex_1())
-                    .when_some(shoot_actions, |d, id| {
-                        d.child(chip("new-section", "＋ Section", false).on_click(cx.listener(move |this, _, _, cx| {
-                            let assets = if this.selection.is_empty() { vec![] } else { this.selected_ids() };
-                            this.open_prompt(PromptKind::NewSection { shoot: id, assets }, "New section", "", cx)
-                        })))
-                    })
-                    .when_some(self.ephemeral_collection(), |d, id| {
-                        d.child(chip("keep-col", "Keep this collection", true).on_click(cx.listener(move |this, _, _, cx| {
-                            let name = this.view_title();
-                            this.open_prompt(PromptKind::KeepCollection(id), "Keep collection as", &name, cx)
-                        })))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(chip("zoom-out", "−", false).on_click(cx.listener(|this, _, _, cx| this.zoom_grid(1. / 1.2, cx))))
-                            .child(chip("zoom-in", "+", false).on_click(cx.listener(|this, _, _, cx| this.zoom_grid(1.2, cx))))
-                            .child(
-                                chip("inspector", "Info", self.show_inspector)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_inspector = !this.show_inspector;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
+            .child(toolbar)
     }
 
     fn ephemeral_collection(&self) -> Option<i64> {
@@ -608,12 +684,13 @@ impl ShoeboxApp {
             .relative()
             .flex_none()
             .size(px(cell))
-            .rounded(px(R_MD))
-            .overflow_hidden()
-            .bg(c::raised())
+            .rounded(px(R_LG))
+            .bg(c::surface())
             .cursor_pointer()
-            .border_2()
-            .border_color(if selected { c::accent() } else if is_cursor { c::border_strong() } else { gpui::transparent_black().into() })
+            .border_1()
+            .border_color(if is_cursor && !selected { c::overlay_edge() } else { c::border() })
+            .when(selected, |d| d.shadow(lens_shadow()))
+            .hover(|d| d.border_color(c::border_strong()))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 if ev.is_right_click() {
                     if !this.selection.contains(&g.id) {
@@ -627,16 +704,17 @@ impl ShoeboxApp {
                 }
             }));
 
+        let clip = div().absolute().inset_0().rounded(px(R_LG - 1.)).overflow_hidden();
         frame = match (thumb, placeholder) {
-            (Some(t), _) => frame.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain)),
-            (None, Some(p)) => frame.child(img(ImageSource::Render(p)).size_full().object_fit(ObjectFit::Cover)),
+            (Some(t), _) => frame.child(clip.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Contain))),
+            (None, Some(p)) => frame.child(clip.child(img(ImageSource::Render(p)).size_full().object_fit(ObjectFit::Cover))),
             (None, None) => frame.child(
                 div()
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(c::muted())
+                    .text_color(c::subtle_text())
                     .text_size(px(11.))
                     .child(if g.stage == IndexStage::Failed { "can't read" } else { "" }),
             ),
@@ -646,13 +724,7 @@ impl ShoeboxApp {
         let mut badges = div().absolute().bottom(px(6.)).left(px(6.)).right(px(6.)).flex().items_center().gap_1();
         if g.rating > 0 {
             badges = badges.child(
-                div()
-                    .px_1p5()
-                    .rounded(px(PILL))
-                    .bg(c::scrim())
-                    .text_size(px(10.5))
-                    .text_color(c::star())
-                    .child("★".repeat(g.rating as usize)),
+                overlay_badge().text_color(c::star()).child("★".repeat(g.rating as usize)),
             );
         }
         badges = badges.child(div().flex_1());
@@ -661,26 +733,20 @@ impl ShoeboxApp {
         }
         if g.kind == AssetKind::Raw {
             badges = badges.child(
-                div()
-                    .px_1p5()
-                    .rounded(px(PILL))
-                    .bg(c::scrim())
-                    .text_size(px(9.5))
-                    .text_color(c::text2())
-                    .child(if g.paired { "RAW+J" } else { "RAW" }),
+                overlay_badge().text_color(c::text2()).child(if g.paired { "RAW+J" } else { "RAW" }),
             );
         }
         frame = frame.child(badges);
         match g.flag {
             Flag::Pick => {
                 frame = frame.child(
-                    div().absolute().top(px(6.)).left(px(6.)).px_1p5().rounded(px(PILL)).bg(c::green()).text_color(rgb(0x0a0b0f)).text_size(px(10.)).child("⚑"),
+                    overlay_badge().absolute().top(px(6.)).left(px(6.)).bg(c::green_subtle()).border_color(with_alpha(c::green_text(), 0.3)).text_color(c::green_text()).child("⚑ Pick"),
                 )
             }
             Flag::Reject => {
                 frame = frame
-                    .child(div().absolute().inset_0().bg(rgba(0x0a0b0fb0)))
-                    .child(div().absolute().top(px(6.)).left(px(6.)).px_1p5().rounded(px(PILL)).bg(c::red()).text_size(px(10.)).child("✕"))
+                    .child(div().absolute().inset_0().rounded(px(R_LG - 1.)).bg(rgba(0x111620b8)))
+                    .child(overlay_badge().absolute().top(px(6.)).left(px(6.)).bg(c::red_subtle()).border_color(with_alpha(c::red_text(), 0.3)).text_color(c::red_text()).child("✕ Reject"))
             }
             Flag::None => {}
         }
@@ -697,14 +763,28 @@ impl ShoeboxApp {
                 .flex_col()
                 .items_center()
                 .gap_3()
+                .rounded(px(R_XL))
                 .shadow(soft_shadow())
-                .child(div().text_size(px(40.)).child(if first_run { "◫" } else { "∅" }))
+                .child(
+                    div()
+                        .size(px(56.))
+                        .rounded(px(R_LG))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(c::accent_subtle())
+                        .border_1()
+                        .border_color(c::accent_border())
+                        .text_color(c::accent_text())
+                        .text_size(px(26.))
+                        .child(if first_run { "◫" } else { "∅" }),
+                )
                 .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(if first_run {
                     "Welcome to Shoebox"
                 } else {
                     "Nothing here yet"
                 }))
-                .child(div().text_color(c::text2()).text_center().child(if first_run {
+                .child(div().text_color(c::muted()).text_center().child(if first_run {
                     "Add a folder or your camera's card. Photos stay where they are; Shoebox only indexes them."
                 } else {
                     "No photos match. Try removing a filter."
@@ -736,7 +816,7 @@ impl ShoeboxApp {
                 let gi = self.cat.grid_items(&[*id]).ok().and_then(|v| v.into_iter().next());
                 let t = self.thumbs.get(*id).or_else(|| gi.and_then(|g| self.thumbs.placeholder(*id, g.thumbhash.as_deref())));
                 strip = strip.child(
-                    div().size(px(84.)).flex_none().rounded(px(R_SM)).overflow_hidden().bg(c::raised2()).when_some(t, |d, t| {
+                    div().size(px(84.)).flex_none().rounded(px(R_MD)).overflow_hidden().bg(c::subtle()).border_1().border_color(c::border()).when_some(t, |d, t| {
                         d.child(img(ImageSource::Render(t)).size_full().object_fit(ObjectFit::Cover))
                     }),
                 );
@@ -758,7 +838,7 @@ impl ShoeboxApp {
                                     .flex()
                                     .flex_col()
                                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(theme::fmt_time(s.start)))
-                                    .child(div().text_color(c::text2()).text_size(px(12.)).child(format!(
+                                    .child(div().text_color(c::muted()).text_size(px(12.)).child(format!(
                                         "{} photos · {} · {}",
                                         s.asset_ids.len(),
                                         if dur_min > 90 { format!("{:.1} h", dur_min as f64 / 60.) } else { format!("{dur_min} min") },
@@ -813,21 +893,25 @@ impl ShoeboxApp {
             .h(px(STATUS_H))
             .px_4()
             .text_size(px(11.5))
-            .text_color(c::text2())
+            .text_color(c::subtle_text())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_3()
-                    .h(px(24.))
+                    .pl_1()
+                    .pr_3()
+                    .h(px(26.))
                     .rounded(px(PILL))
-                    .bg(c::raised())
+                    .bg(c::surface())
                     .border_1()
                     .border_color(c::border())
-                    .child(dot(if busy && !self.paused { c::accent() } else { c::green() }, 6.))
+                    .shadow(shadow_xs())
+                    .text_color(c::text3())
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(status_dot(if self.paused && pending > 0 { c::warning() } else if busy { c::accent_vivid() } else { c::green() }))
                     .child(text)
-                    .when(busy, |d| d.child(div().w(px(80.)).child(progress_bar(done, c::accent())))),
+                    .when(busy, |d| d.child(div().w(px(80.)).child(progress_bar(done, c::accent_vivid())))),
             )
             .when(pending > 0, |d| {
                 d.child(chip("pause", if self.paused { "Resume" } else { "Pause" }, false).on_click(cx.listener(|this, _, _, cx| {
@@ -856,15 +940,15 @@ impl ShoeboxApp {
 
 pub fn progress_bar(pct: f32, color: Rgba) -> Div {
     div()
-        .h(px(4.))
+        .h(px(5.))
         .w_full()
         .rounded(px(PILL))
-        .bg(c::raised2())
+        .bg(c::emphasis())
         .child(div().h_full().w(relative(pct.clamp(0., 1.))).rounded(px(PILL)).bg(color))
 }
 
 pub fn empty_hint(text: &'static str) -> Div {
-    div().px_2p5().py_1().text_size(px(11.5)).text_color(c::muted()).child(text)
+    div().px_2p5().py_1().text_size(px(11.5)).text_color(c::faint()).child(text)
 }
 
 fn render_toast(msg: String) -> impl IntoElement {
@@ -873,11 +957,41 @@ fn render_toast(msg: String) -> impl IntoElement {
             .px_4()
             .py_2()
             .rounded(px(PILL))
-            .bg(c::raised2())
+            .bg(c::overlay())
             .border_1()
-            .border_color(c::border_strong())
+            .border_color(c::overlay_edge())
             .shadow(soft_shadow())
             .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
             .child(msg),
     )
+}
+
+/// Badge drawn over a photo: dark glass with a hairline.
+fn overlay_badge() -> Div {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(px(R_SM))
+        .bg(c::scrim())
+        .border_1()
+        .border_color(c::border_strong())
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// One segment of a segmented control.
+fn seg(id: &'static str, text: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(24.))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(R_SM))
+        .text_color(c::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(c::tint()).text_color(c::text()))
+        .child(text)
 }

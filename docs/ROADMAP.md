@@ -74,6 +74,7 @@ The cache uses about 4.5 KB per photo, but synthetic images compress unusually
 well; expect 20–30 KB for real photos.
 
 ### Browsing
+- [x] Restate-inspired dark GPUI theme with bundled Inter, layered slate surfaces, and rounded toolbars and inspector sections.
 - [x] Virtualized grid. Cells stretch to fill the row. Zoom with `-` / `+`.
 - [x] Thumbhash placeholders, then real thumbnails from a byte-budgeted LRU. GPU textures are released on eviction.
 - [x] Badges: rating, pick/reject, colour label, RAW or RAW+J.

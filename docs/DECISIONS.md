@@ -61,3 +61,8 @@ The user chose this. It keeps the base app small and fast on the weak laptop.
 Screen capture is not available in the development environment. The `snapshots`
 feature uses GPUI's offscreen renderer to save PNGs of scripted states
 (`SHOEBOX_DEMO=<dir>`). It is not part of release builds.
+
+### Dark theme based on Restate's public Web UI
+Use its dark slate palette and blue accent instead of approximating the look
+with near-black and violet. Keep the translucent look optional: opaque fills
+and simple shadows preserve the visual hierarchy without backdrop blur.

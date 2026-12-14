@@ -4,8 +4,6 @@ A fast, friendly photo indexer and organiser for photographers, built with
 [GPUI](https://crates.io/crates/gpui). It is designed to stay smooth on a weak
 Windows laptop, and it also runs on macOS and Linux.
 
-![Shoebox](docs/screenshots/02-selected.jpg)
-
 - **Photos stay where they are**, on a camera card, a drive or a copied folder.
   Shoebox indexes them in the background; the UI never waits.
 - **Fast:** a quick metadata pass, thumbhash placeholders, DCT-scaled JPEG
